@@ -1,149 +1,171 @@
-"""
-Local AI brain — Ollama.
-Single model handles both text chat and on-demand vision (camera frame injected as image).
+"""Vector's brain: lfm3-omni through Ollama. The same model is his ears (src/audio/asr.py)
+and his voice (src/audio/voice.py); here it thinks, through the agent harness in src/agent.py.
 
-History management:
-    Keeps last KEEP_RECENT messages verbatim.
-    When history exceeds MAX_HISTORY the oldest turns are summarised into a compact
-    memory block and folded back in, so Vector retains long-term context without
-    the prompt growing unbounded.
+Every call is constrained by Ollama's `format` to a JSON schema, so the shape of an answer is
+guaranteed and only its content is the model's. (The old brain had the model write bracket
+tokens inline, "[sassy] [forward 2] Fine.", and regexed them back out; an invented token or a
+missing emotion broke the turn.)
+
+Looking is a real loop: a `look` action takes the camera frame and asks again with the picture.
+(Before, `[look]` grabbed a frame and never sent it anywhere.) History is text only: pictures
+are not resent every turn.
 """
 
-import base64
+from __future__ import annotations
+
 import io
-import pathlib
+import json
+import logging
+import os
 import re
+from dataclasses import dataclass, field
 
-from PIL import Image
 import ollama
+from PIL import Image
 
-MODEL           = "qwen3-vl:4b"
-SUPPORTS_VISION = True    # VL model — set False for text-only models
-MAX_HISTORY  = 20
-KEEP_RECENT  = 8
+from src.expressions import EMOTIONS
 
-_PERSONA_PATH = pathlib.Path(__file__).parent.parent / "prompts" / "persona.txt"
+log = logging.getLogger("brain")
 
-# Trigger camera frame injection only when user explicitly asks Vector to look
-_VISUAL_KEYWORDS = frozenset({"look", "what do you see", "what can you see"})
+#: The one model. Overridable for experiments, but everything here is tuned for it.
+MODEL = os.environ.get("VECTOR_MODEL", "lfm3-omni")
 
+#: What the body can do. `look` takes a picture; the rest move him.
+BODY = ("forward", "back", "turn_left", "turn_right", "head_up", "head_down", "lift_up", "lift_down",
+        "dance", "nod", "shake_head", "wave", "spin", "look_around", "go_home", "sleep", "wake_up", "look")
+#: Tools whose results go into what he says (src/tools.py).
+TOOLS = ("set_timer", "cancel_timer", "check_timers", "remember", "forget", "calculate",
+         "flip_coin", "roll_dice", "pick_number", "volume_up", "volume_down")
+ACTIONS = BODY + TOOLS
 
-def _extract_reply(raw: str) -> str:
-    """
-    Extract the actual response from a model output that may contain a
-    <think>...</think> reasoning block.
-
-    Strategy:
-      1. If </think> is present, take everything after the LAST closing tag.
-      2. If <think> appears without closing (token budget exceeded mid-think),
-         strip from <think> onward — the model never finished its thought.
-      3. Otherwise use the raw text as-is.
-    Then take the first non-empty line (enforce ONE LINE rule).
-    """
-    think_end = raw.rfind("</think>")
-    if think_end != -1:
-        reply = raw[think_end + len("</think>"):].strip()
-    elif "<think>" in raw:
-        # Mid-think truncation — discard partial reasoning
-        reply = raw[:raw.index("<think>")].strip()
-    else:
-        reply = raw.strip()
-
-    return next((line.strip() for line in reply.splitlines() if line.strip()), "")
+MAX_HISTORY_TURNS = 10
 
 
+@dataclass
+class Reply:
+    emotion: str
+    say: str
+    actions: list[dict]
+    raw: str
+    valid: bool
+    seconds: float
+    tokens: int = 0
+    load_s: float = 0.0
+    #: The harness's individual calls, for the Lab: [{name, raw, seconds, tokens}].
+    steps: list[dict] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {"emotion": self.emotion, "say": self.say, "actions": self.actions, "raw": self.raw,
+                "valid": self.valid, "seconds": self.seconds, "tokens": self.tokens, "load_s": self.load_s,
+                "steps": self.steps}
+
+
+@dataclass
 class Brain:
-    def __init__(self, model: str = MODEL):
-        self.model    = model
-        self._system  = _PERSONA_PATH.read_text().strip()
-        self._history: list[dict] = []
-        self._summary: str = ""
+    persona: str
+    model: str = MODEL
+    host: str | None = None
+    #: 0.55: cooler than usual for chat. At 0.7 a 2B model rambles and contradicts itself.
+    temperature: float = 0.55
+    history: list[tuple[str, str]] = field(default_factory=list)
 
-    # ── Public ────────────────────────────────────────────────────────────────
+    def __post_init__(self) -> None:
+        self.client = ollama.Client(host=self.host) if self.host else ollama.Client()
+        from src.agent import Agent
 
-    def chat(self, user_text: str, image: Image.Image | None = None) -> str:
-        # /no_think disables the Qwen3 reasoning chain — without it the model
-        # spends all token budget on <think> blocks and content comes out empty.
-        msg: dict = {"role": "user", "content": user_text + " /no_think"}
-        if image is not None and SUPPORTS_VISION:
-            msg["images"] = [self._encode_image(image)]
+        self.agent = Agent(self)
 
-        self._history.append(msg)
-        messages = [{"role": "system", "content": self._system}] + self._history
+    # ── Model ───────────────────────────────────────────────────────────────
 
-        response = ollama.chat(
-            model=self.model,
-            messages=messages,
-            options={
-                "temperature": 0.85,
-                "num_predict": 2000,
-            },
-        )
+    def available(self) -> bool:
+        """Is the model pulled? False also when Ollama isn't running."""
+        try:
+            names = {m.model for m in self.client.list().models}
+        except Exception:  # noqa: BLE001
+            return False
+        return self.model in names or f"{self.model}:latest" in names
 
-        raw   = response.message.content or ""
-        print(f"[Brain] eval={response.eval_count} done={response.done_reason!r} raw={raw[:80]!r}")
-        reply = _extract_reply(raw)
-        self._history.append({"role": "assistant", "content": reply})
-        self._maybe_compress()
-        return reply
+    def warm_up(self) -> None:
+        self.client.generate(model=self.model, prompt="", keep_alive="30m")
+
+    # ── Thinking (src/agent.py does the work) ───────────────────────────────
+
+    def plan(self, text: str) -> Reply:
+        """What to do (body + tools) and which face. No line yet."""
+        return self.agent.plan(text)
+
+    def speak(self, text: str, context: str = "", memory: list[str] | None = None,
+              results: list[str] | None = None, frame: Image.Image | None = None,
+              emotion: str | None = None, doing: str = "") -> Reply:
+        """The line, knowing tool results, the camera picture and what the body is doing."""
+        return self.agent.speak(text, context, memory, results or [], frame, emotion, doing)
+
+    def remember(self, text: str, final: Reply) -> None:
+        stored = json.dumps({"emotion": final.emotion, "say": final.say, "actions": final.actions})
+        self.history.append((text, stored))
+        del self.history[:-MAX_HISTORY_TURNS]
 
     def reset(self) -> None:
-        self._history.clear()
-        self._summary = ""
+        self.history.clear()
+        self.agent.last = None
 
-    @staticmethod
-    def is_visual_query(text: str) -> bool:
-        lower = text.lower()
-        return bool(re.search(r'\blook\b', lower)) or any(kw in lower for kw in _VISUAL_KEYWORDS)
+    def chat(self, messages: list[dict], schema: dict, temperature: float, num_predict: int):
+        """One constrained call. Returns (raw text, Ollama response)."""
+        kwargs = dict(model=self.model, messages=messages, format=schema, keep_alive="30m",
+                      options={"temperature": temperature, "num_predict": num_predict})
+        res = self.client.chat(**kwargs)
+        return (res.message.content or "").strip(), res
 
-    # ── Private ───────────────────────────────────────────────────────────────
 
-    def _maybe_compress(self) -> None:
-        if len(self._history) <= MAX_HISTORY:
-            return
+def parse(raw: str) -> Reply:
+    """Validate a reply's JSON. Anything off-schema degrades to a neutral spoken reply rather
+    than failing the turn: with a length cap the model can be cut off mid-string."""
+    try:
+        data = json.loads(raw)
+        emotion = data.get("emotion") if data.get("emotion") in EMOTIONS else "neutral"
+        say = " ".join(str(data.get("say", "")).split())
+        actions = []
+        for a in data.get("actions") or []:
+            if isinstance(a, dict) and a.get("do") in ACTIONS:
+                actions.append(clean_action(a))
+        return Reply(emotion, say, actions[:4], raw, True, 0.0)
+    except (json.JSONDecodeError, AttributeError):
+        # Usually a reply cut off at NUM_PREDICT mid-string: keep what was said so far.
+        say = raw
+        # A small model sometimes nests a whole reply inside "say"; unwrap until plain text.
+        for _ in range(3):
+            m = _SAY.search(say)
+            if not m:
+                break
+            say = _unescape(m.group(1))
+        say = " ".join(say.replace("{", " ").replace("}", " ").split())[:300]
+        e = _EMOTION.search(raw)
+        emotion = e.group(1) if e and e.group(1) in EMOTIONS else "neutral"
+        return Reply(emotion, say, [], raw, False, 0.0)
 
-        recent     = self._history[-KEEP_RECENT:]
-        old        = self._history[:-KEEP_RECENT]
-        turns_text = "\n".join(
-            f"{m['role'].upper()}: {m['content']}"
-            for m in old
-            if "images" not in m
-        )
 
-        if self._summary:
-            prompt = (
-                f"Prior summary: {self._summary}\n\n"
-                f"New exchanges to fold in:\n{turns_text}\n\n"
-                "Update the summary. Under 80 words. Plain prose only. "
-                "Capture key topics, facts, and emotional tone."
-            )
-        else:
-            prompt = (
-                f"Summarise this conversation in under 80 words. "
-                f"Plain prose only. Key topics, facts, emotional tone:\n\n{turns_text}"
-            )
+def clean_action(a: dict) -> dict:
+    try:
+        amount = abs(float(a.get("amount") or 0))
+    except (TypeError, ValueError):
+        amount = 0.0
+    return {"do": a["do"], "amount": amount, "text": " ".join(str(a.get("text") or "").split())[:120]}
 
-        try:
-            resp = ollama.chat(
-                model=self.model,
-                messages=[{"role": "user", "content": prompt}],
-                think=False,
-                options={"temperature": 0.2, "num_predict": 120},
-            )
-            self._summary = _extract_reply(resp["message"]["content"])
-            self._history = [
-                {"role": "user",      "content": f"[Conversation so far: {self._summary}]"},
-                {"role": "assistant", "content": "[Got it.]"},
-                *recent,
-            ]
-            print(f"[Brain] History compressed ({len(old)} msgs → summary).")
-        except Exception as e:
-            print(f"[Brain] Compression failed, truncating to recent: {e}")
-            self._history = recent
 
-    @staticmethod
-    def _encode_image(pil_img: Image.Image) -> str:
-        buf = io.BytesIO()
-        pil_img.convert("RGB").save(buf, format="JPEG", quality=80)
-        buf.seek(0)
-        return base64.b64encode(buf.getvalue()).decode()
+def _unescape(fragment: str) -> str:
+    try:
+        return json.loads(f'"{fragment.rstrip(chr(92))}"')
+    except json.JSONDecodeError:
+        return fragment.replace('\\"', '"')
+
+
+_SAY = re.compile(r'"say"\s*:\s*"((?:[^"\\]|\\.)*)')
+_EMOTION = re.compile(r'"emotion"\s*:\s*"(\w+)"')
+
+
+def _jpeg(frame: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    img = frame.convert("RGB")
+    img.thumbnail((640, 640))
+    img.save(buf, format="JPEG", quality=85)
+    return buf.getvalue()

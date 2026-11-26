@@ -1,26 +1,16 @@
-"""
-Dump all animation trigger names available on the connected Vector robot.
+"""Print every animation trigger the connected Vector has (to tune src/expressions.py)."""
 
-Run:
-    source vector/bin/activate
-    python3 scripts/list_triggers.py
+import sys
+from pathlib import Path
 
-Prints the full sorted list so you can pick triggers for expressions.py.
-"""
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import anki_vector
+from src.robot.vector import VectorRobot  # noqa: E402
 
-print("[list_triggers] Connecting to Vector...")
-args = anki_vector.util.parse_command_args()
-with anki_vector.Robot(
-    serial=args.serial,
-    behavior_activation_timeout=30,
-    cache_animation_lists=True,
-) as robot:
-    raw = robot.anim.anim_trigger_list
-    triggers = sorted(raw)
-    print(f"\nFound {len(triggers)} animation triggers on this robot:\n")
-    for i, t in enumerate(triggers, 1):
-        print(f"  {i:3}. {t}")
-    print(f"\nTotal: {len(triggers)}")
-    print("\nCopy any of these into the TRIGGERS dict in src/expressions.py")
+bot = VectorRobot()
+bot.connect()
+triggers = sorted(bot.animation_triggers())
+for i, t in enumerate(triggers, 1):
+    print(f"{i:4}. {t}")
+print(f"\n{len(triggers)} triggers")
+bot.disconnect()

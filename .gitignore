@@ -88,3 +88,7 @@ vector/
 
 # Temp audio
 dictate.wav
+settings.json
+evals/results/
+evals/.cache/
+memory.json

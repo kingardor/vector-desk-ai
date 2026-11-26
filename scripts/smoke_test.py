@@ -1,43 +1,27 @@
-"""
-M1 smoke test — run this BEFORE app.py to verify:
-  1. SDK auth works (connects to Vector)
-  2. TTS fires ("I am alive")
-  3. An animation plays
-  4. Camera returns a frame (saved to /tmp/vector_frame.jpg)
+"""Check the robot before running the app: connect, animate, speak, grab a camera frame.
 
-Run: python3 scripts/smoke_test.py
+    .venv/bin/python scripts/smoke_test.py      (WirePod must be running)
 """
 
-import anki_vector
-import numpy as np
-from PIL import Image
+import sys
+import time
+from pathlib import Path
 
-print("[smoke] Connecting to Vector...")
-args = anki_vector.util.parse_command_args()
-with anki_vector.Robot(
-    serial=args.serial,
-    behavior_activation_timeout=30,
-    cache_animation_lists=True,
-) as robot:
-    print("[smoke] Connected!")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-    print("[smoke] Playing animation...")
-    robot.anim.play_animation_trigger("GreetAfterLongTime")
+from src.robot.vector import VectorRobot  # noqa: E402
 
-    print("[smoke] Speaking...")
-    robot.behavior.say_text("I am alive. Systems online.")
-
-    print("[smoke] Grabbing camera frame...")
-    robot.camera.init_camera_feed()
-    import time; time.sleep(1)
-    img = robot.camera.latest_image
-    if img is not None:
-        pil = img.raw_image
-        pil.save("/tmp/vector_frame.jpg")
-        print(f"[smoke] Frame saved: {pil.size} → /tmp/vector_frame.jpg")
-    else:
-        print("[smoke] WARNING: no camera frame received")
-
-    robot.camera.close_camera_feed()
-
-print("[smoke] All checks passed.")
+bot = VectorRobot()
+print("connecting…")
+bot.connect()
+print(f"connected · {len(bot.animation_triggers())} animation triggers · sensors {bot.sensors()}")
+bot.say_builtin("I am alive. Systems online.")
+time.sleep(1)
+frame = bot.camera_frame()
+if frame is not None:
+    frame.save("/tmp/vector_frame.jpg")
+    print(f"camera frame {frame.size} → /tmp/vector_frame.jpg")
+else:
+    print("WARNING: no camera frame")
+bot.disconnect()
+print("ok")

@@ -1,147 +1,189 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Vector — AI Companion</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Orbitron:wght@700;900&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css" />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vector</title>
+<link rel="icon" href="img/avatar.jpg">
+<link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body data-tab="talk" data-state="starting" data-face="neutral">
 
-  <!-- ── Top bar ───────────────────────────────────────────────────────────── -->
-  <header class="topbar">
-    <div class="topbar-brand">
-      <svg class="brand-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-        <polygon points="10,1 19,6 19,14 10,19 1,14 1,6" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
-        <polygon points="10,5 15,8 15,12 10,15 5,12 5,8" fill="currentColor" opacity="0.3"/>
+<header class="top">
+  <div class="who">
+    <img src="img/avatar.jpg" alt="">
+    <div><b>Vector</b><small id="sub">connecting…</small></div>
+  </div>
+  <nav class="tabs" role="tablist" aria-label="View">
+    <button role="tab" id="tab-talk" aria-selected="true" aria-controls="talk">Talk</button>
+    <button role="tab" id="tab-lab" aria-selected="false" aria-controls="lab">Lab</button>
+  </nav>
+  <span class="spacer"></span>
+  <span class="pill sim-only" id="sim-pill" title="No robot connected: a simulated Vector">
+    <svg class="i"><use href="icons.svg#cpu"/></svg>Simulated</span>
+  <span class="pill" id="warm" hidden><svg class="i spin"><use href="icons.svg#loader"/></svg><span>Warming up</span></span>
+  <span class="pill" id="battery" title="Battery"><span class="bar" aria-hidden="true"><i></i></span><span>–</span></span>
+  <button class="icon-btn talk-only" id="history-btn" aria-label="Conversation history" aria-expanded="false">
+    <svg class="i"><use href="icons.svg#history"/></svg></button>
+</header>
+
+<!-- ───────────── Talk ───────────── -->
+<main id="talk" class="talk" role="tabpanel" aria-labelledby="tab-talk">
+  <section class="stage">
+    <ul class="timers" id="timers" aria-label="Timers"></ul>
+    <aside class="side">
+    <figure class="look" id="look" hidden>
+      <img id="look-img" alt="What Vector's camera saw for the last answer">
+      <figcaption><svg class="i"><use href="icons.svg#eye"/></svg><span id="look-cap">Last look</span></figcaption>
+    </figure>
+
+    <figure class="desk sim-only" id="desk" aria-label="Simulated desk, seen from above">
+      <svg viewBox="-320 -220 640 440" id="desk-svg">
+        <rect x="-300" y="-200" width="600" height="400" rx="14" class="desk-top"/>
+        <g id="bot"><g transform="scale(1.35)">
+          <rect x="-34" y="-42" width="68" height="84" rx="16" class="bot-body"/>
+          <rect x="-24" y="-38" width="48" height="26" rx="6" class="bot-screen"/>
+          <rect x="-12" y="-33" width="9" height="12" rx="2.5" class="bot-eye" id="bot-eye-l"/>
+          <rect x="3" y="-33" width="9" height="12" rx="2.5" class="bot-eye" id="bot-eye-r"/>
+          <rect x="-38" y="-60" width="76" height="12" rx="4" class="bot-lift" id="bot-lift"/>
+        </g></g>
       </svg>
-      <span class="brand-name">VECTOR</span>
-    </div>
-
-    <div class="topbar-status">
-      <span id="status-dot" class="status-dot" aria-hidden="true"></span>
-      <span id="status-chip" class="status-chip">waiting</span>
-    </div>
-
-    <nav class="topbar-controls" aria-label="Robot controls">
-      <button id="btn-wake" class="ctrl-btn" aria-label="Wake Vector">
-        <i data-lucide="power"></i>
-        <span class="ctrl-label">Wake</span>
-      </button>
-      <button id="btn-sleep" class="ctrl-btn" aria-label="Put Vector to sleep">
-        <i data-lucide="moon"></i>
-        <span class="ctrl-label">Sleep</span>
-      </button>
-      <button id="btn-mute" class="ctrl-btn" aria-label="Toggle microphone">
-        <i data-lucide="mic"></i>
-        <span class="ctrl-label">Mic</span>
-      </button>
-      <span class="ctrl-sep" aria-hidden="true"></span>
-      <button id="btn-reset" class="ctrl-btn ctrl-danger" aria-label="Reset conversation">
-        <i data-lucide="rotate-ccw"></i>
-        <span class="ctrl-label">Reset</span>
-      </button>
-    </nav>
-
-    <div class="topbar-conn">
-      <span id="conn-dot"   class="conn-dot offline" aria-hidden="true"></span>
-      <span id="conn-label" class="conn-label">connecting</span>
-    </div>
-  </header>
-
-  <!-- ── Main grid ─────────────────────────────────────────────────────────── -->
-  <main class="main">
-
-    <!-- Left: avatar + status + camera -->
-    <aside class="avatar-panel" id="avatar-panel">
-
-      <!-- Eyes -->
-      <div class="avatar-scene">
-        <div class="avatar-glow" id="avatar-glow" aria-hidden="true"></div>
-        <div id="avatar" class="avatar" data-state="idle"
-             role="img" aria-label="Vector's emotional state">
-          <div class="eye-wrap eye-left"><div class="eye"></div></div>
-          <div class="eye-wrap eye-right"><div class="eye"></div></div>
-          <div class="think-dots" id="think-dots" aria-hidden="true">
-            <span></span><span></span><span></span>
-          </div>
-        </div>
-      </div>
-
-      <!-- Sensor strip — battery, touch, status pills -->
-      <div class="sensor-strip" id="sensor-strip" aria-label="Robot sensors">
-
-        <!-- Battery -->
-        <div class="sensor-cell sensor-battery" id="sensor-battery">
-          <i data-lucide="battery-medium" id="bat-icon"></i>
-          <div class="bat-track" aria-hidden="true">
-            <div class="bat-fill" id="bat-fill"></div>
-          </div>
-          <span class="sensor-val" id="bat-label">--</span>
-        </div>
-
-        <!-- Touch indicator -->
-        <div class="sensor-cell sensor-touch" id="sensor-touch" aria-label="Touch sensor">
-          <i data-lucide="hand"></i>
-        </div>
-
-        <!-- Status pills -->
-        <div class="sensor-cell sensor-pills">
-          <span class="status-pill" id="pill-charging"  title="Charging"><i data-lucide="zap"></i></span>
-          <span class="status-pill" id="pill-charger"   title="On charger"><i data-lucide="plug"></i></span>
-          <span class="status-pill" id="pill-pickedup"  title="Picked up"><i data-lucide="arrow-up-from-dot"></i></span>
-          <span class="status-pill" id="pill-cliff"     title="Cliff detected"><i data-lucide="triangle-alert"></i></span>
-        </div>
-
-      </div>
-
-      <!-- Camera — below status strip -->
-      <div class="cam-wrap">
-        <img id="camera-img" src="/camera.mjpeg" alt="Live view from Vector's camera" />
-        <div class="cam-badge" aria-hidden="true">
-          <span class="cam-dot"></span>
-          <span>LIVE</span>
-        </div>
-      </div>
-
-      <p id="tl-hint" class="avatar-hint" aria-live="polite">Say "Vector" to start</p>
-
+      <figcaption><span id="desk-cap">head 10° · arm down</span></figcaption>
+    </figure>
     </aside>
+    <button class="face" id="face" aria-label="Vector's face. Click to tap his back.">
+      <span class="eye l"></span><span class="eye r"></span>
+      <span class="zzz" aria-hidden="true">z<i>z</i><b>z</b></span>
+    </button>
+    <p class="status" id="status" aria-live="polite">Starting up</p>
 
-    <!-- Right: conversation -->
-    <section class="convo-panel" aria-label="Conversation">
-      <div id="timeline" class="timeline"
-           role="log" aria-live="polite" aria-label="Conversation history">
-        <div id="tl-empty" class="tl-empty">
-          <div class="empty-icon"><i data-lucide="radio"></i></div>
-          <p class="empty-title">No messages yet</p>
-          <p class="empty-sub">Say "Vector" or type below to begin</p>
+    <div class="chips" id="chips" aria-label="What Vector did"></div>
+    <div class="caption" aria-live="polite">
+      <p class="you" id="you" hidden></p>
+      <p class="say" id="say"></p>
+    </div>
+
+  </section>
+
+  <footer class="dock">
+    <div class="levels" id="levels" aria-hidden="true"></div>
+    <div class="mic-row">
+      <button class="round ghost" id="stop" aria-label="Stop Vector" title="Stop (Esc)" hidden>
+        <svg class="i"><use href="icons.svg#square"/></svg></button>
+      <button class="mic" id="mic" aria-label="Turn on the microphone" aria-pressed="false">
+        <svg class="i"><use href="icons.svg#mic"/></svg></button>
+      <span class="round-spacer"></span>
+    </div>
+    <p class="hint" id="hint">Turn on the mic, then say <b>“Vector”</b>, hold <b>Space</b>, or tap his face</p>
+    <form class="type" id="type-form" autocomplete="off">
+      <input id="type" type="text" placeholder="Or type a message…" aria-label="Message Vector" maxlength="500">
+      <button class="send" aria-label="Send"><svg class="i"><use href="icons.svg#send"/></svg></button>
+    </form>
+  </footer>
+
+  <aside class="drawer" id="drawer" hidden aria-label="Conversation history">
+    <header><b>Conversation</b><button class="icon-btn sm" id="drawer-close" aria-label="Close history"><svg class="i"><use href="icons.svg#x"/></svg></button></header>
+    <ol id="history"></ol>
+  </aside>
+</main>
+
+<!-- ───────────── Lab ───────────── -->
+<section id="lab" class="lab" role="tabpanel" aria-labelledby="tab-lab" hidden>
+  <aside class="col turns">
+    <h3>Turns <span id="turn-count">0</span></h3>
+    <ol id="turn-list" class="turn-list"></ol>
+    <p class="empty" id="turns-empty">Talk to Vector and every turn lands here with its timings.</p>
+    <div class="ignored">
+      <h3>Heard, not for Vector</h3>
+      <p class="fine">Kept in memory only, never saved.</p>
+      <ol id="ignored"></ol>
+    </div>
+  </aside>
+
+  <main class="col detail" id="detail">
+    <p class="empty big" id="detail-empty">Pick a turn to see what happened inside it.</p>
+    <div id="detail-body" hidden>
+      <div class="card said">
+        <h3><span id="d-title">Turn</span><span id="d-meta"></span></h3>
+        <p class="q" id="d-q"></p>
+        <p class="a" id="d-a"></p>
+      </div>
+      <div class="card">
+        <h3>Latency <span id="d-total"></span></h3>
+        <div class="wf" id="d-wf"></div>
+        <div class="axis" id="d-axis"></div>
+      </div>
+      <div class="grid2">
+        <div class="card">
+          <h3>Model output <span id="d-valid"></span></h3>
+          <pre id="d-raw"></pre>
+          <div id="d-raw2-wrap" hidden><h3 class="sub">After looking</h3><pre id="d-raw2"></pre></div>
+        </div>
+        <div class="card" id="d-look-card" hidden>
+          <h3>What it saw</h3>
+          <img id="d-look" alt="The camera frame sent to the model">
         </div>
       </div>
-
-      <div class="input-bar">
-        <input
-          id="text-input"
-          type="text"
-          class="msg-input"
-          placeholder="Message Vector…"
-          autocomplete="off"
-          spellcheck="false"
-          aria-label="Type a message"
-        />
-        <button id="send-btn" class="send-btn" aria-label="Send">
-          <i data-lucide="arrow-up"></i>
-        </button>
+      <div class="card">
+        <h3>Body and voice</h3>
+        <dl class="facts" id="d-facts"></dl>
       </div>
-    </section>
-
+    </div>
   </main>
 
-  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
-  <script>lucide.createIcons();</script>
-  <script src="app.js"></script>
+  <aside class="col settings">
+    <section>
+      <h3>Model</h3>
+      <div class="model-card" id="model-card"></div>
+    </section>
+    <section>
+      <h3>Voice</h3>
+      <div id="voices" role="radiogroup" aria-label="Voice"></div>
+      <div class="field" id="omni-voice-field"><label for="omni-voice">lfm3-omni voice</label>
+        <select id="omni-voice"></select></div>
+      <div class="field"><label for="volume">Volume <span id="volume-v"></span></label>
+        <input type="range" id="volume" min="0" max="1" step="0.05"></div>
+    </section>
+    <section>
+      <h3>Listening</h3>
+      <div class="field">
+        <label>Wake words</label>
+        <div class="tags" id="wake-tags"></div>
+        <form id="wake-form" class="inline"><input id="wake-input" placeholder="add a name" maxlength="20" aria-label="Add a wake word"><button aria-label="Add"><svg class="i"><use href="icons.svg#plus"/></svg></button></form>
+      </div>
+      <div class="field"><label for="vad">Voice sensitivity <span id="vad-v"></span></label>
+        <input type="range" id="vad" min="0.1" max="0.9" step="0.05"><small>Higher ignores more background noise.</small></div>
+      <div class="field"><label for="pause">End-of-speech pause <span id="pause-v"></span></label>
+        <input type="range" id="pause" min="0.2" max="2" step="0.1"></div>
+      <div class="field"><label for="follow">Follow-up window <span id="follow-v"></span></label>
+        <input type="range" id="follow" min="0" max="30" step="1"><small>After he answers, reply without saying his name.</small></div>
+    </section>
+    <section>
+      <h3>Memory <span id="memory-count"></span></h3>
+      <p class="fine">What he remembers about you, kept in memory.json on this machine. Say "remember…" to add.</p>
+      <ol class="memory" id="memory"></ol>
+    </section>
+    <section>
+      <h3>Persona <button class="link" id="persona-reset" hidden>reset to file</button></h3>
+      <textarea id="persona" spellcheck="false" aria-label="Persona prompt"></textarea>
+      <div class="row"><button class="btn" id="persona-save" disabled>Save persona</button><button class="btn ghost" id="memory-reset">Forget conversation</button></div>
+    </section>
+    <section class="sim-only">
+      <h3>Simulator</h3>
+      <figure class="cam"><img id="cam" alt="Simulated camera feed"><figcaption id="cam-cap">placeholder image</figcaption></figure>
+      <button class="btn wide" id="webcam" aria-pressed="false"><svg class="i"><use href="icons.svg#video"/></svg>Use webcam as Vector's camera</button>
+      <div class="field"><label for="sim-batt">Battery <span id="sim-batt-v"></span></label><input type="range" id="sim-batt" min="0" max="1" step="0.05"></div>
+      <div class="toggles">
+        <label><input type="checkbox" data-sensor="picked_up"> Picked up</label>
+        <label><input type="checkbox" data-sensor="cliff"> At a cliff</label>
+        <label><input type="checkbox" data-sensor="charging"> Charging</label>
+      </div>
+      <div class="row"><button class="btn" id="sim-touch"><svg class="i"><use href="icons.svg#hand"/></svg>Tap his back</button><button class="btn ghost" id="sim-pose">Back to centre</button></div>
+    </section>
+  </aside>
+</section>
+
+<div class="toast" id="toast" role="status" hidden></div>
+<script src="app.js" type="module"></script>
 </body>
 </html>

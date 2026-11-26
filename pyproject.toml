@@ -1,0 +1,6 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+filterwarnings = ["ignore::DeprecationWarning:silero_vad.*"]
+markers = ["live: needs a running Ollama with the models pulled (pytest -m live)"]
+addopts = "-m 'not live'"
