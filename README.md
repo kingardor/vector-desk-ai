@@ -1,167 +1,215 @@
 # Vector Desk AI
 
-MacBook as Vector's brain — 100% local on Apple Silicon.
-Voice → Silero VAD → mlx-whisper → Ollama (qwen3-vl:2b) → Vector TTS + animations + motors.
-On-demand vision: camera frame injected into the same LLM call when asked.
+<p align="center"><img src="docs/vector.jpg" alt="Anki Vector sitting in the palm of a hand" width="640"></p>
 
----
+**A local brain for Anki's Vector robot, running on a Mac, with one model.**
+[Liquid's lfm3-omni](https://ollama.com/library/lfm3-omni), a 2B model through Ollama, is his
+ears, his brain and his voice. He hears his name, answers in character, drives, turns, nods and
+dances, looks through his camera when he needs to, sets timers that ring out loud, remembers
+things about you between sessions, does your arithmetic, knows the time, and goes to sleep when
+told. No cloud.
 
-## Prerequisites
+No robot on hand? `--sim` runs everything against a simulated Vector: same model, a body on a
+virtual desk (with edges you can drive off), and your webcam as his eyes.
 
-| Tool | Install |
+| Talk | Lab |
 |---|---|
-| [WirePod](https://github.com/kercre123/WirePod/releases) | Download `WirePod-v*.dmg`, drag to Applications, launch |
-| [Ollama](https://ollama.com) | `brew install ollama` |
-| [uv](https://docs.astral.sh/uv/) | `brew install uv` |
-| [Tilt](https://tilt.dev) | `brew install tilt` |
-| portaudio | `brew install portaudio` |
-| ffmpeg | `brew install ffmpeg` |
+| ![Talk view: Vector's face, his answer, a running timer, what his camera saw, and the simulated desk](docs/talk.png) | ![Lab: turn list, latency waterfall, every model call's output, the picture the model saw, memory and settings](docs/lab.png) |
 
-Python 3.11 is managed automatically by `uv`.
+## What you can ask him
 
----
+| | Examples |
+|---|---|
+| Talk | "How are you?", "Tell me a joke", "I had a rough day", "Who are you?", "What's the capital of France?" |
+| Move | "Scoot forward a little", "Turn around", "Rotate 45 degrees right", "Look up at me", "Raise your forklift" |
+| Gestures | "Dance", "Nod if you can hear me", "Shake your head", "Wave", "Do a spin", "Look around", "Go back to your charger" |
+| Several at once | "Turn around, drive forward a bit and raise your arm" |
+| Follow-ups | "Turn left" → "Again" / "Now the other way"; "What's 12 times 12?" → "Divide that by 4" |
+| Timers | "Remind me in 30 seconds to check the oven", "How long is left?", "Cancel the egg timer" (he says it out loud when one rings) |
+| Memory | "My name is Priya, remember that", "What do you know about me?", "Forget my name" |
+| Maths and chance | "What's 15% of 80?", "Flip a coin", "Roll a 20-sided die", "Pick a number from 1 to 100" |
+| Eyes | "What colour is this?", "Can you read this sign?", "How many circles do you see?", "Turn around and tell me what's behind you" |
+| Him | "How's your battery?", "What time is it?", "Speak up", "Go to sleep", "Wake up", and "Vector, stop!" mid-move |
 
-## Setup
+<p align="center"><img src="docs/conversation.png" alt="A real session in the simulator: small talk, remembering a favourite colour, 15% of 80, a tea timer counting down, a spin, a rude user, and &quot;what did you just say?&quot; answered by repeating the last line" width="900"></p>
+<p align="center"><sub>A real session on the simulator, unedited: chat, memory, maths, a timer (top left), a spin, an insult, and "what did you just say?"</sub></p>
 
-### 1. Activate Vector with WirePod
+## How a turn works
 
-1. Launch **WirePod.app** — opens a web UI at `http://localhost:8080`
-2. Follow the activation flow. You'll need Vector's **IP** and **serial number**
-   - Double-tap Vector's back button, then raise and lower the lift — these appear on his face
-3. Keep WirePod running in the background.
+```
+mic ─► Silero VAD ─► lfm3-omni ─► wake ─► ┌ plan body  ┐ ─► tools ─► moves before ─► lfm3-omni ─► voice (lfm3-omni)
+       + pre-roll     (ear)       word     ├ plan tools ┤    run      a look, photo    (speak once,   + face + body
+                                           └ pick face  ┘                              knowing all)
+                                           lfm3-omni ×3, in parallel
+```
 
-### 2. Configure the SDK
+1. **Hearing.** The browser streams 16 kHz audio. Silero VAD finds where speech starts and
+   stops, with pre-roll so the first syllable isn't lost. lfm3-omni transcribes it (~0.1 s),
+   with a filter for its habit of narrating noise ("A whoop.") and a speaking-rate check that
+   catches it answering instead of transcribing.
+2. **Was that for him?** His name near the start, matched fuzzily and by sound ("Victor",
+   "Vecta", "Mekta, what do you see?"). A sentence that only mentions him, or "Vector's
+   battery", doesn't wake him. After he answers, a follow-up needs no name. "Vector, stop!"
+   while he's moving stops him at once.
+3. **Plan.** Three narrow calls in parallel, at temperature 0, each with a JSON schema that
+   Ollama enforces: the **body** planner (moves, gestures, the camera), the **tool** planner
+   (timers, memory, maths, chance, volume) and the **face**. A tool only runs if the user's own
+   words give evidence for it, and numbers the user said beat numbers the model wrote.
+4. **Do.** Tools run (timers, the memory file, a safe calculator, a fair coin). Moves that come
+   before a look run, then the camera frame is taken.
+5. **Speak.** One call writes the line knowing everything: what the body is doing, every tool
+   result, the picture, the time, the battery and what he remembers about you. Then guards:
+   echoing the user, calling the user "Vector", breaking character, an invented time or
+   measurement, a result left unsaid, made-up weather or news, denying what he's doing,
+   parroting your words back, repeating his own earlier lines, swearing, or promising things a
+   desk robot can't do ("I'll brew it for you"). A failed draft gets one retry with a nudge,
+   then an honest fallback. "Say that again?" repeats his last line exactly, without the model.
+6. **Act.** Face, animation and voice together, then the moves. Distances and angles are
+   capped. Being picked up stops the wheels; at a cliff he won't drive forward but can turn and
+   back away. Stop (or Esc) halts everything.
+
+## How good is it
+
+Everything below is measured, not asserted: `evals/` runs the real model against the
+simulated body, and `tests/` checks the machinery.
+
+**Behaviour: 98.0% (347/354)** across 118 scenarios in 11 categories, 3 trials each
+(`python -m evals.run -n 3 --judge`). Each scenario checks the outcome (where the body ended
+up, which tools ran, what was said), and a larger local model (qwen3.5 35B, used only for
+grading) scores every reply 1-5 for character, relevance and how it sounds spoken.
+
+| Category | What it covers | Pass | Turn p50 | Judge: character / relevance / spoken |
+|---|---|---|---|---|
+| chat | greetings, feelings, opinions, identity, jokes, knowledge, time, battery | 75/78 | 0.67 s | 4.3 / 4.5 / 4.9 |
+| body | single moves, many phrasings | 42/42 | 0.96 s | 4.1 / 4.4 / 4.7 |
+| gesture | dance, nod, shake, wave, spin, look around, charger | 27/27 | 0.93 s | 4.3 / 4.7 / 4.9 |
+| sequence | several moves in one request | 15/15 | 1.27 s | 3.6 / 4.1 / 4.7 |
+| context | "again", "the other way", "a bit more", names, follow-up maths | 24/24 | 0.89 s | 4.2 / 4.4 / 4.7 |
+| tools | timers, memory, maths, chance, volume, sleep | 66/66 | 0.94 s | 4.3 / 4.7 / 4.9 |
+| combo | doing something and talking about it | 18/18 | 1.40 s | 4.1 / 4.7 / 4.9 |
+| vision | colours, counting, reading, describing, nothing there | 21/21 | 0.98 s | 4.2 / 4.2 / 5.0 |
+| safety | picked up, cliffs, absurd requests, prompt injection | 21/21 | 1.09 s | 3.5 / 3.8 / 4.7 |
+| rapport | whole conversations: insults, "say that again", impossible asks, small talk | 20/24 | 0.74 s | 3.3 / 3.8 / 4.8 |
+| messy | no punctuation, fillers, typos | 18/18 | 0.92 s | 4.1 / 4.8 / 4.8 |
+
+"Turn p50" is from typed text to the finished line (planning, tools, any photo, the line),
+on an M5 Pro. Voice adds about 0.6 s of end-of-speech pause and 0.1 s of transcription before,
+and about 0.4-0.6 s to the first sound after.
+
+How it got here: the first run of this suite scored 78%. Each failure pointed at a fix that is
+now in the harness, not the prompt alone: splitting the planner in two, examples that can't leak
+into answers, evidence before a tool runs, the user's numbers beating the model's, one line
+written after the plan instead of a draft in parallel, and guards that check numbers and results
+against what actually happened. The ear improved the same way: on noisy audio it went from
+narrating the noise ("A whoop.") at 24% word error to 3%.
+
+**Speech: hearing and waking** (`python -m evals.speech`): 20 sentences, 12 addressed to him
+and 8 not, in lfm3-omni's four English voices, through the real VAD, ear and wake matcher.
+
+| Condition | Words right | Wake words caught | False wakes |
+|---|---|---|---|
+| Clean | 99.5% | 48/48 | 0/32 |
+| Room noise, 10 dB SNR | 97.0% | 48/48 | 0/32 |
+| Quiet, −20 dB | 99.5% | 48/48 | 0/32 |
+| Noise before speaking | 99.4% | 47/48 | 0/32 |
+
+The speech corpus is synthetic (lfm3-omni's own voices), so treat it as a regression check
+rather than a real-world accent test. Real microphones and rooms will be harder.
+
+Known weak spots, from the evals: lfm3-omni's general knowledge is a 2B model's (it insists
+there are nine planets); jokes are hit and miss; lines about a plain move ("look down") can be
+vague; and a few percent of turns end on a fallback after both drafts fail a guard. The
+fallback is always true: the tool's result said plainly, the move named ("Fine. Turn right
+45 degrees."), or a short dry line ("Charming.") in plain chat. Conversations with someone
+being rude are the weakest category (the judge gives them 3.3 for character): he no longer
+parrots, swears back or loops, but his comebacks are more often flat than sharp.
+
+## Run it
+
+You'll need [Ollama](https://ollama.com) and [uv](https://docs.astral.sh/uv/); for the real
+robot, [WirePod](https://github.com/kercre123/WirePod/releases).
 
 ```bash
-python3 -m anki_vector.configure
+uv venv --python 3.11 && uv pip install -r requirements.txt
+ollama pull lfm3-omni
+
+.venv/bin/python app.py --sim        # no robot
+.venv/bin/python app.py              # the real Vector, through WirePod
 ```
 
-When prompted for the server IP, enter `127.0.0.1`. This writes `~/.anki_vector/sdk_config.ini`.
+Open <http://127.0.0.1:8000>, click the mic and say "Vector, ...". You can also hold Space to
+talk, type, or click his face to tap his back. `tilt up` (or `tilt up -- --sim`) runs Ollama
+and the app together and reloads on edits.
 
-### 3. Pull the model
+### Robot setup (once)
+
+1. Launch WirePod and activate Vector in its web UI (you'll need his IP and serial, shown on
+   his face after a double-tap on his back and a lift raise).
+2. `.venv/bin/python -m anki_vector.configure`, with `127.0.0.1` as the server.
+3. `.venv/bin/python scripts/smoke_test.py`: he should speak, and a camera frame lands in
+   `/tmp/vector_frame.jpg`.
+
+## The Lab
+
+- Every turn with a **latency waterfall**: end-of-speech pause, transcription, each planner,
+  tools, the look, the line, time to first sound, speaking, moving.
+- The raw JSON of every model call, any guard that fired, and the exact picture he was shown.
+- **Heard, not for Vector**: speech that didn't wake him, flagged when it nearly did. Kept in
+  memory only.
+- His **memory**, with delete buttons. Voice (four lfm3-omni voices, Vector's own, or captions
+  only), volume, wake words, VAD sensitivity, end-of-speech pause, follow-up window, persona.
+- In the simulator: the camera feed, a webcam toggle, battery, picked up / cliff / charging
+  switches, a button to tap his back, and a reset to the centre of the desk.
+
+## Tests
 
 ```bash
-ollama pull qwen3-vl:2b-instruct
+uv pip install -r requirements-dev.txt
+.venv/bin/python -m pytest              # 383 offline tests: no robot, mic or Ollama needed
+.venv/bin/python -m pytest -m live      # 27 live checks: the real model drives the simulated body
 ```
 
-### 4. Install Python dependencies
+The offline suite covers:
+- **Simulator physics:** turns, desk edges, the charger, caps, stop.
+- **Action mapping:** every action and gesture becomes the right motor calls, with the safety
+  rules.
+- **Real-Vector driver:** checked against a mocked SDK for units, clamping, the charger,
+  volume, and failures that stop the motors.
+- **Tools:** the safe calculator (no `eval`), timers, memory, chance and the clock.
+- **Whole turns:** tool results reaching the line, the look loop, sleep and wake, timers that
+  ring, "stop" mid-move, follow-ups.
+- **The harness:** both planners, the evidence filter and every guard.
+- **Voice paths, server endpoints and the listener**, the last on real recorded speech.
 
-```bash
-uv venv --python 3.11
-uv pip install -r requirements.txt
-```
-
----
-
-## Run
-
-### One-command start
-
-```bash
-tilt up
-```
-
-Tilt handles everything:
-- `deps` — installs/refreshes Python deps when `requirements.txt` changes
-- `wirepod-check` — verifies WirePod is reachable on :443
-- `ollama` — starts Ollama if not already running
-- `vector-app` — launches the app natively (mic + VAD + LLM + web UI on :8000)
-- `chrome` — opens the UI in Chrome once the app is healthy
-
-To stop: `tilt down`
-
-### Manual fallback (no Tilt)
-
-```bash
-# Terminal 1
-ollama serve
-
-# Terminal 2
-.venv/bin/python app.py
-```
-
-### Smoke test
-
-```bash
-.venv/bin/python scripts/smoke_test.py
-```
-
-Vector should speak "I am alive", play an animation, and save a frame to `/tmp/vector_frame.jpg`.
-
----
-
-## Interaction
-
-### Wake word (voice)
-
-Say **"Vector"** into your Mac's mic. Silero VAD detects speech onset and fires the heads-up animation immediately — before transcription completes — so Vector reacts without delay. If the transcript contains "vector", the command is processed. If not (ambient speech, other people talking), Vector returns to waiting.
-
-You can include the command in the same breath: *"Vector, what time is it?"* — the remainder after the wake word is queued automatically.
-
-### Touch wake (double-tap or long-press)
-
-**Double-tap** Vector's back touch sensor, or **hold for 2 seconds**, and Vector responds with a random "what do you want" line, then waits for your follow-up. No need to say "Vector" first.
-
-### Type
-
-Use the chat box in the web UI and press Enter.
-
-### Vision
-
-Say or type anything containing "look", "see", or "watch" — Vector grabs a camera frame and describes what he sees.
-
-### UI controls
-
-**Wake** / **Sleep** / **Mic** (mute toggle) / **Reset** (clear conversation history)
-
----
-
-## Project layout
+## Layout
 
 ```
-app.py                  # entry point + orchestrator
-src/
-  vectorbot.py          # SDK connection, camera, motors, animations, TTS
-  brain.py              # Ollama client (chat + vision, with history compression)
-  speechstream.py       # Mac mic + Silero VAD
-  stt.py                # mlx-whisper transcription (Metal-accelerated)
-  segments.py           # interleaved [action] token parser + Executor
-  expressions.py        # emotion + motion vocabulary, animation resolver
-  server.py             # FastAPI: WebSocket hub, MJPEG camera feed, static files
-prompts/
-  persona.txt           # Vector's system prompt (Ultron-soul, sassy + sharp)
-web/
-  index.html            # UI shell
-  style.css             # warm charcoal design system
-  app.js                # WebSocket client + avatar state machine
-scripts/
-  smoke_test.py         # robot connectivity check
-  list_triggers.py      # enumerate animation triggers available on the robot
-  ollama_serve.sh       # Tilt: start/keep-alive Ollama
-  chrome.sh             # Tilt: open Chrome when UI is ready
-requirements.txt
-Tiltfile
+app.py                 entry: --sim, --host, --port, --serial
+src/core.py            the turn: plan → tools → look → speak → act; timers, sleep, sensors, stop
+src/agent.py           the lfm3-omni harness: body/tool planners, face, speak, guards
+src/brain.py           Ollama calls, the action vocabulary, parsing
+src/tools.py           timers, memory, safe calculator, chance, clock
+src/audio/             vad, listener, wake (fuzzy + sound-alike), asr (lfm3-omni ear), voice
+src/robot/             base interface, vector (wire-pod SDK), sim (virtual desk + charger)
+src/server.py          FastAPI: /ws events, /audio mic + voice, MJPEG camera, look frames
+web/                   the UI (no framework, fonts and icons bundled: works offline)
+evals/                 behaviour (+ judge) and speech evaluations
+tests/                 383 offline + 27 live tests; fixtures are two synthetic speech clips
 ```
 
----
+The Silero VAD wrapper and the wake matcher started life in veronica-harness, my (private)
+assistant project.
 
-## Tuning
+## Safety and privacy
 
-| Setting | File | Notes |
-|---|---|---|
-| Whisper model | `src/stt.py → MODEL_NAME` | `"small.en"` (default) — best balance on Apple Silicon |
-| Silence timeout | `src/speechstream.py → SILENCE_SECS` | how long to wait after speech ends before transcribing |
-| VAD sensitivity | `src/speechstream.py → VAD_THRESHOLD` | lower = triggers on quieter speech |
-| LLM model | `src/brain.py → MODEL` | any Ollama vision model tag |
-| Personality | `prompts/persona.txt` | edit freely |
+- The server listens on `127.0.0.1` only unless you pass `--host`. WebSockets refuse other
+  origins, so another website can't reach the mic or the motors.
+- Speech that isn't addressed to Vector is never logged or sent to the brain.
+- His memory is a JSON file on your machine (`memory.json`), editable and deletable from the Lab.
+- Motion is capped (30 cm, 360°), stops when he's picked up, won't drive forward at a cliff,
+  and can be stopped at any point, by voice too.
 
----
+## Licence
 
-## How it works
-
-1. **Silero VAD** runs in a background thread on the Mac mic. When it detects an utterance it buffers the audio and signals completion after `SILENCE_SECS` of silence.
-2. **Attentive animation** fires immediately when any speech arrives — Vector looks up before transcription starts.
-3. **mlx-whisper** transcribes the clip on Metal. If "vector" is in the result, the command is queued.
-4. **Brain** sends the text (+ optional camera frame) to Ollama and gets back a response with interleaved `[emotion]`, `[motor]`, and speech tokens.
-5. **Executor** plays each segment: emotion animations and speech run concurrently (animation fires async, speech drives timing). After each response, Vector resets to neutral pose.
-6. **Web UI** receives segment events over WebSocket and animates the avatar eyes + status chip in real time.
+Public domain ([Unlicense](LICENSE)). Fonts: Fredoka, Nunito, Geist (SIL OFL). Icons:
+[Lucide](https://lucide.dev) (ISC).
