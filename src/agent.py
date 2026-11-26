@@ -427,7 +427,9 @@ _GREETING = {"hi", "hello", "hey", "good", "morning", "afternoon", "evening", "n
              "thank", "you", "too", "welcome", "congrats", "congratulations", "sorry", "yes", "no", "okay", "ok", "sure"}
 #: Things a desk robot can't do, which a small model happily promises ("I'll brew it for you").
 _IMPOSSIBLE = re.compile(r"\b(i'?ll|i will|let me|i can|i'?m going to|gonna)\s+(brew|make you|cook|fetch|bring|pour|"
-                         r"grab you|get you a|order|call (?:you|someone)|text|email|buy|clean|drive you|walk|fly)\b", re.I)
+                         r"grab you|get you a|order|call (?:you|someone)|text|email|buy|clean|drive you|walk|fly)\b"
+                         r"|\b(i'?ll|i will|let me|i'?m going to)\s+(start|make|boil|heat|put on|brew)\s+(the |your |some |a )?"
+                         r"(tea|coffee|kettle|water|food|dinner|lunch|breakfast|drink)", re.I)
 
 
 #: When two drafts both fail: dry, true, and fine after anything from small talk to an insult.

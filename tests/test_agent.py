@@ -306,3 +306,9 @@ def test_chat_fallback_is_a_comeback_not_say_that_again(brain, scripted):
     r = brain.speak("Shut the fuck up already")
     from src.agent import _COMEBACKS
     assert r.say in _COMEBACKS
+
+
+@pytest.mark.parametrize("line", ["Three minutes. I'll start the tea.", "Let me boil the kettle.", "I'll put on some coffee."])
+def test_kitchen_promises_are_caught(line):
+    from src.agent import _IMPOSSIBLE
+    assert _IMPOSSIBLE.search(line)
