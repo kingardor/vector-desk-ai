@@ -1,6 +1,6 @@
 """Pull the one model Vector needs.
 
-    .venv/bin/python scripts/fetch_models.py
+    python scripts/fetch_models.py   (on the host; or just: ollama pull lfm3-omni)
 """
 
 import subprocess

@@ -1,0 +1,37 @@
+# Ollama in a container too.  docker compose -f docker-compose.yaml -f docker-compose.ollama.yaml up --build
+#
+# On a Mac this runs on CPU only (Docker has no Metal access), so expect much slower turns
+# than Ollama on the host. On Linux with an NVIDIA GPU, uncomment the `deploy` block.
+services:
+  vector:
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    depends_on:
+      ollama-pull:
+        condition: service_completed_successfully
+
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+
+  ollama-pull:   # one-shot: fetch the model into the volume, then exit
+    image: ollama/ollama:latest
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["ollama", "pull", "${VECTOR_MODEL:-lfm3-omni}"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+
+volumes:
+  ollama:

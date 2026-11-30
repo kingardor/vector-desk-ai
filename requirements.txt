@@ -1,5 +1,5 @@
 # Vector Desk AI: local brain for Anki Vector on Apple Silicon.
-#   uv venv --python 3.11 && uv pip install -r requirements.txt
+#   Installed by the Dockerfile (docker compose up --build).
 
 # Robot (wire-pod fork of the Vector SDK). Not needed with --sim, but small.
 wirepod-vector-sdk

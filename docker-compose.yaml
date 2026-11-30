@@ -1,0 +1,33 @@
+# Vector Desk AI
+#
+#   VECTOR_SIM=1 docker compose up --build    simulated Vector, no robot needed
+#   docker compose up --build                 the real Vector, through WirePod on this machine
+#   docker compose watch                      same, and restarts on edits to src/, prompts/, web/
+#
+# Usually started by process-compose.yaml (`process-compose up sim` / `up robot`), which also runs Ollama.
+#
+# Ollama runs on the host, not in here: on a Mac, Docker can't reach the GPU, and lfm3-omni
+# would fall back to the CPU. To run Ollama in a container anyway (Linux + GPU, or you
+# accept the latency), add docker-compose.ollama.yaml:  docker compose -f docker-compose.yaml -f docker-compose.ollama.yaml up
+services:
+  vector:
+    build: .
+    image: vector-desk-ai
+    ports:
+      - "127.0.0.1:8000:8000"   # this machine only; the browser streams your mic here
+    environment:
+      VECTOR_SIM: ${VECTOR_SIM:-0}
+      ANKI_ROBOT_SERIAL: ${ANKI_ROBOT_SERIAL:-}
+      VECTOR_MODEL: ${VECTOR_MODEL:-lfm3-omni}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # Ollama and WirePod on the host (needed on Linux)
+    volumes:
+      - ./data:/data                                    # settings.json, memory.json
+      - ${HOME}/.anki_vector:/home/app/.anki_vector     # robot SDK config and certificate
+    develop:
+      watch:
+        - {action: sync+restart, path: ./src, target: /app/src}
+        - {action: sync+restart, path: ./prompts, target: /app/prompts}
+        - {action: sync+restart, path: ./app.py, target: /app/app.py}
+        - {action: sync, path: ./web, target: /app/web}
+        - {action: rebuild, path: ./requirements.txt}

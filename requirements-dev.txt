@@ -1,3 +1,3 @@
-# For the tests and evals: uv pip install -r requirements-dev.txt
+# For the tests and evals (also installed in the Docker image).
 -r requirements.txt
 pytest
