@@ -2,7 +2,7 @@
 
     python app.py            # the real robot, via WirePod
     python app.py --sim      # no robot: a simulated Vector, same brain, ears and voice
-    tilt up                  # everything, robot mode;  tilt up -- --sim  for the simulator
+    process-compose up sim | robot           # everything: Ollama, WirePod check, this app in Docker
 
 Then open http://127.0.0.1:8000
 """

@@ -127,28 +127,46 @@ parrots, swears back or loops, but his comebacks are more often flat than sharp.
 
 ## Run it
 
-You'll need [Ollama](https://ollama.com) and [uv](https://docs.astral.sh/uv/); for the real
-robot, [WirePod](https://github.com/kercre123/WirePod/releases).
+You'll need [Docker](https://docs.docker.com/get-docker/), [Ollama](https://ollama.com) and
+[process-compose](https://github.com/F1bonacc1/process-compose) (`brew install
+f1bonacc1/tap/process-compose`); for the real robot,
+[WirePod](https://github.com/kercre123/WirePod/releases).
 
 ```bash
-uv venv --python 3.11 && uv pip install -r requirements.txt
-ollama pull lfm3-omni
-
-.venv/bin/python app.py --sim        # no robot
-.venv/bin/python app.py              # the real Vector, through WirePod
+process-compose up sim     # no robot: a simulated Vector on a virtual desk
+process-compose up robot   # the real Vector, through WirePod (plain `process-compose up` is the same)
 ```
 
+`process-compose.yaml` starts Ollama on the host (or reuses Ollama.app), pulls lfm3-omni if it
+isn't there, then builds and runs the app in Docker. `robot` also checks that WirePod is
+listening first, and stops everything with a message if it isn't; `sim` never needs it. The app restarts when you edit `src/`, `prompts/` or `app.py`. Add `-t=false`
+for plain logs instead of the TUI. Stop with `q` in the TUI, or `process-compose down`.
+
 Open <http://127.0.0.1:8000>, click the mic and say "Vector, ...". You can also hold Space to
-talk, type, or click his face to tap his back. `tilt up` (or `tilt up -- --sim`) runs Ollama
-and the app together and reloads on edits.
+talk, type, or click his face to tap his back.
+
+Only the app runs in a container. Ollama stays on the host, because Docker on a Mac can't use
+the GPU, so lfm3-omni would run on CPU and every turn would be much slower. To skip
+process-compose, or to run Ollama in a container too (on Linux with a GPU, or if you accept
+the latency), use Docker Compose directly:
+
+```bash
+VECTOR_SIM=1 docker compose up --build                                          # Ollama on the host
+docker compose -f docker-compose.yaml -f docker-compose.ollama.yaml up --build  # Ollama in a container
+```
+
+Settings and his memory are saved in `./data/`, and the robot's SDK config in
+`~/.anki_vector/`. Both are mounted into the container, so they survive rebuilds.
 
 ### Robot setup (once)
 
 1. Launch WirePod and activate Vector in its web UI (you'll need his IP and serial, shown on
    his face after a double-tap on his back and a lift raise).
-2. `.venv/bin/python -m anki_vector.configure`, with `127.0.0.1` as the server.
-3. `.venv/bin/python scripts/smoke_test.py`: he should speak, and a camera frame lands in
-   `/tmp/vector_frame.jpg`.
+2. `docker compose run --rm vector python -m anki_vector.configure`, with
+   `host.docker.internal` as the server (inside the container, `127.0.0.1` is the container
+   itself).
+3. `docker compose run --rm vector python scripts/smoke_test.py`: he should speak, and a
+   camera frame lands in `data/vector_frame.jpg`.
 
 ## The Lab
 
@@ -165,9 +183,8 @@ and the app together and reloads on edits.
 ## Tests
 
 ```bash
-uv pip install -r requirements-dev.txt
-.venv/bin/python -m pytest              # 383 offline tests: no robot, mic or Ollama needed
-.venv/bin/python -m pytest -m live      # 27 live checks: the real model drives the simulated body
+docker compose run --rm vector python -m pytest           # 386 offline tests: no robot, mic or Ollama needed
+docker compose run --rm vector python -m pytest -m live   # 27 live checks: the real model drives the simulated body
 ```
 
 The offline suite covers:

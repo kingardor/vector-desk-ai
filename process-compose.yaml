@@ -1,0 +1,63 @@
+# Vector Desk AI: everything it needs, in one command (https://github.com/F1bonacc1/process-compose)
+#
+#   process-compose up sim       simulated Vector: no robot, same brain, ears and voice
+#   process-compose up robot     the real Vector, through WirePod (must be running)
+#   process-compose up           same as `up robot`
+#
+#   add -t=false for plain logs instead of the TUI; stop with q, or `process-compose down`
+#
+# Ollama and WirePod run on this machine (Ollama needs the Mac's GPU); the app runs in Docker
+# (docker-compose.yaml) and restarts when you edit src/, prompts/ or app.py. Naming a process
+# starts it with its own dependencies only, so `up sim` never checks for WirePod.
+version: "0.5"
+
+processes:
+  ollama:
+    description: Ollama on the host; reuses one that is already running (e.g. Ollama.app)
+    command: bash scripts/ollama_serve.sh
+    readiness_probe:
+      http_get: {host: 127.0.0.1, port: 11434, path: /}
+      period_seconds: 2
+      failure_threshold: 30
+    availability:
+      restart: on_failure
+      backoff_seconds: 2
+
+  model:
+    description: pull lfm3-omni once; a no-op when it's already there
+    command: ollama show "$${VECTOR_MODEL:-lfm3-omni}" >/dev/null 2>&1 || ollama pull "$${VECTOR_MODEL:-lfm3-omni}"
+    depends_on:
+      ollama: {condition: process_healthy}
+
+  wirepod:
+    description: the real robot talks through WirePod; only `robot` waits on this
+    command: |
+      if nc -z 127.0.0.1 443; then echo "WirePod listening on :443"; exit 0; fi
+      echo "WirePod not running: open WirePod first, or run: process-compose up sim"
+      exit 1
+
+  robot:
+    description: the app against the real Vector, in Docker, restarted on edits
+    command: VECTOR_SIM=0 docker compose up --build --watch
+    depends_on:
+      model: {condition: process_completed_successfully}
+      wirepod: {condition: process_completed_successfully}
+    ready_log_line: "Vector Desk AI (robot)"
+    availability:
+      exit_on_skipped: true   # no WirePod or no model: stop everything instead of idling
+    shutdown:
+      command: docker compose down
+      timeout_seconds: 30
+
+  sim:
+    description: the app against a simulated Vector, in Docker, restarted on edits
+    command: VECTOR_SIM=1 docker compose up --build --watch
+    disabled: true            # only with `process-compose up sim`; it shares port 8000 with robot
+    depends_on:
+      model: {condition: process_completed_successfully}
+    ready_log_line: "Vector Desk AI (simulator)"
+    availability:
+      exit_on_skipped: true
+    shutdown:
+      command: docker compose down
+      timeout_seconds: 30
