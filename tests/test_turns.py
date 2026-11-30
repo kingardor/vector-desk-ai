@@ -189,13 +189,13 @@ def running(make_core):
     return start
 
 
-def test_worker_resets_eyes_and_opens_follow_up(running, fake_robot, scripted):
+def test_worker_resets_eyes_and_needs_the_name_again(running, fake_robot, scripted):
     core = running(fake_robot)
     core.command("text", {"text": "Hi"})
     assert wait_for(lambda: core.turns)
-    assert wait_for(lambda: core.state in ("following", "idle") and not core._busy)
+    assert wait_for(lambda: core.state == "idle" and not core._busy)
     assert fake_robot.calls[-1] == ("eyes", *expressions.IDLE_EYE)
-    assert core.follow_until > time.time()
+    assert core.follow_until <= time.time()
 
 
 def test_bare_summons_answers_without_the_brain(running, fake_robot, scripted):
@@ -205,6 +205,9 @@ def test_bare_summons_answers_without_the_brain(running, fake_robot, scripted):
     assert scripted.calls == [] and core.turns == []
     assert ("trigger", expressions.trigger_for("attentive")) in fake_robot.calls or wait_for(
         lambda: ("trigger", expressions.trigger_for("attentive")) in fake_robot.calls)
+    # "Yes?" waits for the request: the next sentence needs no name.
+    assert wait_for(lambda: core.state == "following" and not core._busy)
+    assert core.follow_until > time.time()
 
 
 def test_touch_command(running, fake_robot, scripted):
@@ -212,6 +215,29 @@ def test_touch_command(running, fake_robot, scripted):
     core.command("touch", {})
     assert wait_for(lambda: any(e["type"] == "reply" and e["source"] == "touch" for e in core.events))
     assert scripted.calls == []
+    assert wait_for(lambda: core.state == "following" and not core._busy)
+
+
+def test_timer_ringing_opens_no_window(running, fake_robot, scripted):
+    core = running(fake_robot)
+    core._jobs.put(("timer", "tea", {}))
+    assert wait_for(lambda: any(e["type"] == "reply" and e["source"] == "timer" for e in core.events))
+    assert wait_for(lambda: core.state == "idle" and not core._busy)
+    assert core.follow_until <= time.time()
+
+
+def test_chatter_after_an_answer_is_ignored(running, fake_robot, scripted):
+    # Replayed from a real session: after each answer, room chatter used to become a request
+    # ("Set." started a timer) and every reply reopened the window.
+    core = running(fake_robot)
+    core._jobs.put(("voice", "give me a high five", {}))
+    assert wait_for(lambda: core.turns and core.state == "idle" and not core._busy)
+    for chatter in ("Okay.", "Set.", "Uh-huh.", "Bobbleton.", "Jesus is gonna belch if you don't perform well.",
+                    "And show me what it's like to be scared, Vector."):
+        assert core._gate(chatter, {}) is None, chatter
+    assert [i["text"] for i in core.ignored[-2:]] == ["Jesus is gonna belch if you don't perform well.",
+                                                      "And show me what it's like to be scared, Vector."]
+    assert core._gate("Vector, show me what it's like to be scared", {}) == "show me what it's like to be scared"
 
 
 def test_a_crashing_turn_does_not_kill_the_worker(running, fake_robot, scripted):
@@ -248,12 +274,24 @@ def test_gate_needs_the_name(make_core, fake_robot):
     assert core.ignored[-1]["text"] == "lift your arm"
 
 
-def test_gate_follow_up_window(make_core, fake_robot):
+def test_gate_window_after_yes_takes_one_sentence(make_core, fake_robot):
     core = make_core(fake_robot)
     core.follow_until = time.time() + 5
+    assert core._gate("   ", {}) is None and core.follow_until > time.time()   # silence doesn't use it up
     assert core._gate("and now turn left", {}) == "and now turn left"
+    assert core._gate("and now turn right", {}) is None                         # one sentence only
     core.follow_until = time.time() - 1
     assert core._gate("and now turn left", {}) is None
+
+
+def test_gate_strips_the_name_inside_the_window(make_core, fake_robot):
+    # "Vector." used to reach the brain as text, which answered "You're Vector...".
+    core = make_core(fake_robot)
+    core.follow_until = time.time() + 5
+    assert core._gate("Vector.", {}) == ""
+    core.follow_until = time.time() + 5
+    assert core._gate("Vector, what time is it?", {}) == "what time is it?"
+    assert core.follow_until == 0.0
 
 
 def test_gate_push_to_talk_needs_no_name(make_core, fake_robot):

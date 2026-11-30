@@ -49,8 +49,9 @@ mic ─► Silero VAD ─► lfm3-omni ─► wake ─► ┌ plan body  ┐ ─
    catches it answering instead of transcribing.
 2. **Was that for him?** His name near the start, matched fuzzily and by sound ("Victor",
    "Vecta", "Mekta, what do you see?"). A sentence that only mentions him, or "Vector's
-   battery", doesn't wake him. After he answers, a follow-up needs no name. "Vector, stop!"
-   while he's moving stops him at once.
+   battery", doesn't wake him. Every request starts with his name: say just "Vector" and he
+   answers "Yes?", then takes your next sentence without it. "Vector, stop!" while he's moving
+   stops him at once.
 3. **Plan.** Three narrow calls in parallel, at temperature 0, each with a JSON schema that
    Ollama enforces: the **body** planner (moves, gestures, the camera), the **tool** planner
    (timers, memory, maths, chance, volume) and the **face**. A tool only runs if the user's own
@@ -157,7 +158,7 @@ and the app together and reloads on edits.
 - **Heard, not for Vector**: speech that didn't wake him, flagged when it nearly did. Kept in
   memory only.
 - His **memory**, with delete buttons. Voice (four lfm3-omni voices, Vector's own, or captions
-  only), volume, wake words, VAD sensitivity, end-of-speech pause, follow-up window, persona.
+  only), volume, wake words, VAD sensitivity, end-of-speech pause, the wait after a bare "Vector?", persona.
 - In the simulator: the camera feed, a webcam toggle, battery, picked up / cliff / charging
   switches, a button to tap his back, and a reset to the centre of the desk.
 

@@ -6,7 +6,9 @@ which is what the Lab's turn list and latency waterfall draw.
 Fixes against the old app.py, each found in the code sweep:
 - mute flushed nothing, so speech piled up while muted and played back afterwards: audio is
   now dropped at the listener while muted or while Vector talks (half duplex).
-- "listening" after a bare wake word never timed out: it's a follow-up window with a deadline.
+- "listening" after a bare wake word never timed out: it's a one-sentence window with a deadline.
+  Only a bare "Vector?" or a tap opens it. An open window after every reply turned room chatter
+  ("Okay.", "Uh-huh.", "Set.") into requests, and each answer reopened it.
 - an attentive-animation thread was spawned per utterance, overlapping each other: one, only
   when he's actually addressed.
 - the thinking animation loop was joined with a 5 s timeout after every reply, adding up to
@@ -286,20 +288,27 @@ class Core:
             self._jobs.put(("voice", command, meta))
 
     def _gate(self, text: str, meta: dict) -> str | None:
-        """Was this said to Vector? Returns the request, "" for a bare summons, None if not."""
+        """Was this said to Vector? Returns the request, "" for a bare summons, None if not.
+
+        Every request starts with his name. The one exception is the sentence right after a
+        bare "Vector?" or a tap: he answered "Yes?", so that one sentence needs no name."""
         text = text.strip()
         if not text:
             return None
-        if meta.get("push_to_talk") or time.time() < self.follow_until:
+        if meta.get("push_to_talk"):
             return text
         command = self.wake.match(text)
-        if command is None:
-            # Kept in memory only (never written to disk) so the Lab can show near misses.
-            near = self.wake.nearest(text)
-            self.ignored.append({"text": text, "near": round(near, 2), "at": time.time()})
-            del self.ignored[:-MAX_IGNORED_KEPT]
-            self._emit({"type": "ignored", "ignored": self.ignored})
-        return command
+        if command is None and time.time() < self.follow_until:
+            command = text
+        if command is not None:
+            self.follow_until = 0.0  # one sentence, then his name is needed again
+            return command
+        # Kept in memory only (never written to disk) so the Lab can show near misses.
+        near = self.wake.nearest(text)
+        self.ignored.append({"text": text, "near": round(near, 2), "at": time.time()})
+        del self.ignored[:-MAX_IGNORED_KEPT]
+        self._emit({"type": "ignored", "ignored": self.ignored})
+        return None
 
     def _resting_state(self) -> str:
         if self.muted:
@@ -313,12 +322,13 @@ class Core:
     def _turn_worker(self) -> None:
         while True:
             source, text, meta = self._jobs.get()
+            summons = source == "touch" or (source == "voice" and text == "")
             self._busy = self._turn_running = True
             self._abort.clear()
             try:
                 if source == "timer":
                     self._timer_rang(text)
-                elif source == "touch" or (source == "voice" and text == ""):
+                elif summons:
                     self._wake_if_sleeping()
                     self._summoned(touch=source == "touch")
                 else:
@@ -329,7 +339,8 @@ class Core:
             finally:
                 self.robot.set_eyes(*(SLEEP_EYE if self.sleeping else expressions.IDLE_EYE))
                 self._speaking = False
-                self.follow_until = 0.0 if self.sleeping else time.time() + self.settings.follow_up_s
+                # Only "Yes?" (a bare summons or a tap) waits for the request without his name.
+                self.follow_until = time.time() + self.settings.follow_up_s if summons and not self.sleeping else 0.0
                 self._busy = self._turn_running = False
                 self._update_listening()
                 self._set_state(self._resting_state())
@@ -480,7 +491,6 @@ class Core:
             return self.voice.speak(text, emotion, self.settings.voice, self._abort)
         finally:
             self._speaking = False
-            self.follow_until = time.time() + self.settings.follow_up_s
             self._update_listening()
 
     #: Gestures, as sequences of primitive moves.

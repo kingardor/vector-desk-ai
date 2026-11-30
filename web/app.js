@@ -17,7 +17,7 @@ const S = {
 const STATUS = {
   starting: 'Starting up', idle: 'Waiting for his name', hearing: 'Listening…', transcribing: 'Catching that…',
   thinking: 'Thinking…', looking: 'Looking…', speaking: 'Talking', acting: 'Moving', muted: 'Muted',
-  following: 'Listening, no name needed', sleeping: 'Sleeping · say his name to wake him',
+  following: 'Yes? Listening for your request', sleeping: 'Sleeping · say his name to wake him',
 };
 const ACTION_LABEL = {
   forward: ['arrow-up', (a) => `Forward ${a || 5} cm`], back: ['arrow-down', (a) => `Back ${a || 5} cm`],
