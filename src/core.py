@@ -44,7 +44,7 @@ from src.audio.wake import WakeMatcher
 from src.brain import BODY, TOOLS, Brain, Reply
 from src import tools
 from src.robot import Robot
-from src.settings import ROOT, Settings
+from src.settings import DATA_DIR, Settings
 
 log = logging.getLogger("core")
 
@@ -108,7 +108,7 @@ class Core:
         self.listener = Listener(self._on_utterance, self._on_listener_event,
                                  threshold=settings.vad_threshold, end_pause_s=settings.end_pause_s)
 
-        self.memory = tools.Memory(memory_path or ROOT / "memory.json")
+        self.memory = tools.Memory(memory_path or DATA_DIR / "memory.json")
         self.timers = tools.Timers(on_done=lambda t: self._jobs.put(("timer", t.label, {})),
                                    on_change=lambda: self._emit({"type": "timers", "timers": self.timer_list()}))
         self.sleeping = False

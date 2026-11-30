@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
@@ -12,7 +13,9 @@ from src.audio.voice import ENGINES, OMNI_VOICES
 log = logging.getLogger("settings")
 
 ROOT = Path(__file__).resolve().parents[1]
-PATH = ROOT / "settings.json"
+# settings.json and memory.json live here: the repo root by default, a volume in Docker.
+DATA_DIR = Path(os.environ.get("VECTOR_DATA_DIR") or ROOT)
+PATH = DATA_DIR / "settings.json"
 PERSONA_PATH = ROOT / "prompts" / "persona.txt"
 
 

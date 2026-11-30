@@ -27,7 +27,7 @@ def main() -> None:
                         help="run without a robot (simulated Vector)")
     parser.add_argument("--serial", default=os.environ.get("ANKI_ROBOT_SERIAL"),
                         help="robot serial, if more than one is configured")
-    parser.add_argument("--host", default="127.0.0.1",
+    parser.add_argument("--host", default=os.environ.get("VECTOR_BIND", "127.0.0.1"),
                         help="bind address; 0.0.0.0 exposes the robot and mic to your network")
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
@@ -35,7 +35,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)-10s %(message)s", datefmt="%H:%M:%S")
     for noisy in ("httpx", "httpx2", "huggingface_hub", "uvicorn.access"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
-    if args.host not in ("127.0.0.1", "localhost"):
+    if args.host not in ("127.0.0.1", "localhost") and not os.environ.get("VECTOR_IN_DOCKER"):
         logging.warning("listening on %s: anyone on this network can open the UI", args.host)
 
     hub = Hub()

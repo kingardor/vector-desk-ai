@@ -1,8 +1,10 @@
 """Check the robot before running the app: connect, animate, speak, grab a camera frame.
 
-    .venv/bin/python scripts/smoke_test.py      (WirePod must be running)
+    .venv/bin/python scripts/smoke_test.py                          (WirePod must be running)
+    docker compose run --rm vector python scripts/smoke_test.py     frame lands in ./data/
 """
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -19,8 +21,9 @@ bot.say_builtin("I am alive. Systems online.")
 time.sleep(1)
 frame = bot.camera_frame()
 if frame is not None:
-    frame.save("/tmp/vector_frame.jpg")
-    print(f"camera frame {frame.size} → /tmp/vector_frame.jpg")
+    out = Path(os.environ.get("VECTOR_DATA_DIR") or "/tmp") / "vector_frame.jpg"
+    frame.save(out)
+    print(f"camera frame {frame.size} → {out}")
 else:
     print("WARNING: no camera frame")
 bot.disconnect()
