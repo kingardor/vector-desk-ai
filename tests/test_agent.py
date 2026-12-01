@@ -312,3 +312,128 @@ def test_chat_fallback_is_a_comeback_not_say_that_again(brain, scripted):
 def test_kitchen_promises_are_caught(line):
     from src.agent import _IMPOSSIBLE
     assert _IMPOSSIBLE.search(line)
+
+
+# ── Coherence: lines that make sense in the conversation ───────────────────
+
+def test_unprompted_youre_welcome_is_dropped(brain, scripted):
+    scripted.speak = [{"emotion": "excited", "say": "Up! Arm raised. You're welcome."}]
+    assert brain.speak("Put your arm up.").say == "Up! Arm raised."
+    scripted.speak = [{"emotion": "happy", "say": "You're welcome. Don't make it a habit."}]
+    assert brain.speak("Thanks, Vector.").say == "You're welcome. Don't make it a habit."
+
+
+def test_assistant_filler_is_dropped(brain, scripted):
+    scripted.speak = [{"emotion": "neutral", "say": "Nothing. Just here, ready to help if you need anything."}]
+    assert brain.speak("What's up?").say == "Nothing."
+
+
+def test_asking_about_his_last_line_shows_it(brain, scripted):
+    brain.history = [("Put your arm up.", json.dumps({"emotion": "excited", "say": "Up. Not a request, a demand."}))]
+    scripted.speak = [{"emotion": "neutral", "say": "You asked for the arm. I made it sound grand."}]
+    brain.speak("What are you talking about?")
+    user = speaks(scripted)[0]["messages"][-1]["content"]
+    assert "Up. Not a request, a demand." in user and "Explain what you meant" in user
+
+
+def test_ordinary_turns_get_no_clarify_note(brain, scripted):
+    brain.history = [("Hi", json.dumps({"emotion": "greeting", "say": "Oh. You again."}))]
+    scripted.speak = [{"emotion": "neutral", "say": "Left it is."}]
+    brain.speak("Turn left.")
+    assert "Explain what you meant" not in speaks(scripted)[0]["messages"][-1]["content"]
+
+
+def test_two_stale_drafts_keep_the_second_not_a_canned_line(brain, scripted):
+    """Repeating himself is a soft failure: the second draft still answers, a comeback doesn't."""
+    brain.history = [("Hi", json.dumps({"emotion": "greeting", "say": "Nothing much. Just watching you."}))]
+    scripted.speak = [{"emotion": "neutral", "say": "Nothing much. Just watching you."},
+                      {"emotion": "neutral", "say": "I said nothing much. Just watching you, as always."}]
+    r = brain.speak("What are you talking about?")
+    assert r.say == "I said nothing much. Just watching you, as always."
+
+
+def test_failed_question_asks_again_instead_of_a_comeback(brain, scripted):
+    scripted.speak = [{"emotion": "neutral", "say": "I'll brew it for you."},
+                      {"emotion": "neutral", "say": "Let me make you some coffee."}]
+    r = brain.speak("Do you want some?")
+    from src.agent import _ASK_AGAIN, _COMEBACKS
+    assert r.say not in _COMEBACKS and (r.emotion, r.say) == _ASK_AGAIN
+
+
+def test_repeating_himself_in_ordinary_chat_still_falls_back(brain, scripted):
+    """Only "what do you mean?" may restate his line; "Hi" three times must not get it twice."""
+    brain.history = [("Hi", json.dumps({"emotion": "greeting", "say": "Oh. You again. What now?"}))]
+    scripted.speak = [{"emotion": "greeting", "say": "Oh. You again. What now?"},
+                      {"emotion": "greeting", "say": "Oh. You again. What now, human?"}]
+    r = brain.speak("Hi")
+    assert "You again" not in r.say
+
+
+def test_a_closing_tag_used_last_time_is_dropped(brain, scripted):
+    brain.history = [("Hi", json.dumps({"emotion": "greeting", "say": "Good. I'm here. And you?"}))]
+    scripted.speak = [{"emotion": "neutral", "say": "Meetings. I prefer quiet. And you?"}]
+    assert brain.speak("Meetings all day.").say == "Meetings. I prefer quiet."
+
+
+def test_the_repeat_nudge_names_the_line(brain, scripted):
+    brain.history = [("Hi", json.dumps({"emotion": "sassy", "say": "Meetings are a form of exercise. Do go on."}))]
+    scripted.speak = [{"emotion": "sassy", "say": "Meetings are a form of exercise. Patience training."},
+                      {"emotion": "sassy", "say": "Meetings: humans talking until someone gives up."}]
+    r = brain.speak("What do you think about meetings?")
+    assert "Meetings are a form of exercise. Do go on." in r.steps[0]["guard"]
+    assert r.say == "Meetings: humans talking until someone gives up."
+
+
+def test_a_third_draft_gets_past_a_repeat(brain, scripted):
+    brain.history = [("Meetings all day.", json.dumps({"emotion": "sassy", "say": "Meetings are a form of exercise. Keep moving."}))]
+    scripted.speak = [{"emotion": "sassy", "say": "Meetings are a form of exercise. Patience training."},
+                      {"emotion": "sassy", "say": "Meetings are a form of exercise, honestly."},
+                      {"emotion": "sassy", "say": "A room full of people waiting for someone else to decide."}]
+    r = brain.speak("What do you think about meetings?")
+    assert r.say == "A room full of people waiting for someone else to decide." and len(speaks(scripted)) == 3
+
+
+def test_no_third_draft_for_other_failures(brain, scripted):
+    scripted.speak = [{"emotion": "neutral", "say": "I'll brew it for you."},
+                      {"emotion": "neutral", "say": "Let me make you some coffee."},
+                      {"emotion": "neutral", "say": "Never reached."}]
+    brain.speak("Do you want some?")
+    assert len(speaks(scripted)) == 2
+
+
+# ── Planner leaks (a real session: "What was my last question?") ────────────
+
+def test_a_question_saves_no_memory_and_takes_no_picture(brain, scripted):
+    scripted.plan = [[act("look"), act("remember", 0, "They want to be called Captain")]]
+    r = brain.plan("What was my last question?")
+    assert r.actions == []
+
+
+def test_a_copied_example_is_dropped_but_a_real_memory_is_kept(brain, scripted):
+    scripted.plan = [[act("remember", 0, "They want to be called Captain")]]
+    assert brain.plan("I'm learning the guitar.").actions == []
+    scripted.plan = [[act("remember", 0, "They are learning the guitar")]]
+    assert [a["do"] for a in brain.plan("I'm learning the guitar.").actions] == ["remember"]
+    scripted.plan = [[act("remember", 0, "They want to be called Captain")]]
+    assert [a["do"] for a in brain.plan("Call me Captain from now on, remember that.").actions] == ["remember"]
+
+
+def test_look_needs_something_to_see(brain, scripted):
+    scripted.plan = [[act("look")]]
+    assert [a["do"] for a in brain.plan("What am I holding?").actions] == ["look"]
+    scripted.plan = [[act("look")]]
+    assert brain.plan("What's the capital of India?").actions == []
+
+
+def test_a_recalled_question_must_be_said(brain, scripted):
+    scripted.speak = [{"emotion": "sassy", "say": "They want to be called Captain."},
+                      {"emotion": "sassy", "say": "Still Captain."}]
+    r = brain.speak("What was my last question?", results=['their last question was: "what\'s the capital of India?"'])
+    assert "capital" in r.say.lower()
+
+
+def test_forget_keeps_a_copied_example(brain, scripted):
+    """The planner answers "Forget my name." with the example's "jazz"; core then uses the
+    user's own words, so the action must survive."""
+    scripted.plan = [[act("forget", 0, "jazz")]]
+    assert [a["do"] for a in brain.plan("Forget my name.").actions] == ["forget"]

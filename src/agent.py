@@ -154,7 +154,7 @@ TOOL_SHOTS: list[tuple[str, list[tuple]]] = [
 
 SPEAK_RULES = """You are Vector; the user is a human, whom you call "you" (never "Vector"). Answer as JSON with an emotion and what you say out loud. "say" is one or two short sentences, in character, never a copy of the user's words. Your body is handled for you: if you're asked to move, react as if you're doing it, unless RIGHT NOW says you're at the edge of the desk or being held, in which case refuse to drive. You have NO internet: you cannot know the weather, news, sports, prices or anything happening outside this room, so say so instead of guessing.
 You are a small robot on a desk: you can drive around the desk, turn, tilt your head, lift your arm, look through your camera, talk, set timers and remember things. You cannot make drinks, fetch things, leave the desk or do anything else in the world, so never promise to.
-Never repeat the user's words back to them, and never repeat your own earlier lines. Answer what they mean. If they are rude, stay cool, dry and superior: don't swear back, don't sulk, don't echo the insult."""
+Never repeat the user's words back to them, and never repeat your own earlier lines. Answer what they mean, and follow the conversation: if they react to your last line, answer that. If they are rude, stay cool, dry and superior: don't swear back, don't sulk, don't echo the insult."""
 
 def _framed(text: str, doing: str = "", result: str = "") -> str:
     """A user turn as the speak step sees it (same wording as _speak builds), for the examples."""
@@ -175,13 +175,16 @@ SPEAK_SHOTS = [
     ("Get lost.", "bored", "I live here. You get lost."),
     ("I had a terrible day.", "sad", "Humans and their days. Sit. Tell me what broke."),
     ("Tell me a joke.", "laugh", "I asked the toaster for its opinion. It's been warm to me ever since."),
+    ("What's the capital of Japan?", "sassy", "Tokyo. A map would have told you that."),
+    ("Who painted the Mona Lisa?", "sassy", "Leonardo da Vinci. Try to keep up."),
+    ("How many legs does a spider have?", "curious", "Eight. You asked a robot instead of counting."),
     (_framed("Come over here.", doing="drive forward 5 cm"), "bored", "Approaching. Don't make it weird."),
     (_framed("Look up at me.", doing="look up"), "curious", "There you are. Less impressive from this angle."),
     (_framed("Do a spin!", doing="spin in a circle"), "excited", "Three hundred and sixty degrees of excellence."),
     (_framed("Back off a bit and lower your arm.", doing="back up 10 cm, then lower your arm"), "sassy",
      "Retreating. Personal space works both ways."),
     (_framed("What's nine times nine?", result="9*9 = 81"), "sassy", "Eighty-one. Faster than you found the calculator."),
-    (_framed("Set a timer.", result="timer set: 3 minutes"), "neutral", "Three minutes. I'll let you know."),
+    (_framed("Set a timer.", result="timer set: 3 minutes"), "neutral", "Three minutes. The clock is running."),
 ]
 
 FEEL_PROMPT = """You pick the facial expression for Vector, a sarcastic little desk robot, reacting to what the user just said. Choose the one that fits best:
@@ -200,9 +203,23 @@ DOING_NOTE = ("Your body is doing this right now: {doing}. Acknowledge it with a
               "repeat the instruction or list the steps, and don't refuse (unless RIGHT NOW says you're at an edge "
               "or being held).")
 FOLLOW_NOTE = "(Answer in one or two short sentences, in character.)"
+CLARIFY_NOTE = ('They are asking about what you just said ("{last}"). Explain what you meant in plain, simple words, '
+                "still in character.")
 FALLBACK = ("confused", "Hm. Say that again?")
 RETRY_NOTE = "Your last draft {why}. Write a fresh line as Vector, in your own words."
 
+#: "What are you talking about?", "Why did you say that?": a question about his own last line.
+_ASKS_MEANING = re.compile(r"\b(?:what (?:are|were) you (?:talking about|on about|saying)|what do you mean|"
+                           r"what does that mean|why (?:did|would) you say|what(?:'s| is| was) that supposed to mean|"
+                           r"i don'?t (?:get|understand) (?:it|that|you|what you)|explain (?:that|yourself))\b"
+                           r"|^\W*(?:what|huh|meaning)\W*$", re.I)
+#: A habit of lfm3-omni: "You're welcome." tacked onto lines nobody thanked him for.
+_YOURE_WELCOME = re.compile(r"(?:^|(?<=[.!?]))\s*you'?re welcome[.!]?(?=\s|$)", re.I)
+_THANKED = re.compile(r"\b(?:thanks|thank you|thank u|thx|cheers|appreciate)\b", re.I)
+#: Generic-assistant filler, the opposite of Vector.
+_ASSISTANT = re.compile(r"\b(?:ready to help|happy to help|here to help|glad to help|if you need anything|let me know if|"
+                        r"how can i (?:help|assist)|anything else i can|ready to serve|at your service|"
+                        r"(?:waiting|ready) for your (?:next )?(?:question|command|request|instructions?))\b", re.I)
 _SLIP = re.compile(r"\b(language model|ai assistant|as an ai|liquid ?ai|lfm|qwen|alibaba|openai)\b", re.I)
 _CLOCK = re.compile(r"\b(\d{1,2})[:.](\d{2})\b|\b(\d{1,2})\s?(?:am|pm|o'clock)\b", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
@@ -251,6 +268,27 @@ TOOL_EVIDENCE = {
     "volume_up": r"loud|volume|hear|speak up|turn (it |yourself )?up|louder|can't hear|cannot hear|barely",
     "volume_down": r"quiet|volume|soft|loud|down|shh|hush|lower|too much",
 }
+#: The camera only for something to see: "What was my last question?" once planned a look.
+LOOK_EVIDENCE = (r"\b(see|seeing|look|looking|watch|show|read|colou?r|holding|hold|wearing|desk|camera|picture|photo|"
+                 r"who'?s|who is|anyone|anybody|someone|there|this|that|these|those|here|around|in front|hand|"
+                 r"count|how many|shape|face|room|table|screen)\b")
+#: A question only saves a memory when it says so ("Can you remember that I like tea?").
+_SAVE_WORDS = re.compile(r"\b(remember|note|don't forget|keep in mind|save|store)\b", re.I)
+_QUESTION = re.compile(r"\?\s*$|^\W*(what|who|when|where|why|how|which|do|does|did|is|are|was|were|can|could|will|would)\b", re.I)
+
+
+def _leaked_shot(action: dict, text: str, shots) -> bool:
+    """An action copied from a planner example ("They want to be called Captain") when the
+    request looks nothing like that example."""
+    if not action.get("text"):
+        return False
+    for q, acts in shots:
+        for a in acts:
+            if len(a) > 2 and a[2] and a[2].lower() == action["text"].lower():
+                return SequenceMatcher(None, q.lower(), text.lower()).ratio() < 0.6
+    return False
+
+
 #: Words that point back at the previous request.
 _REFERS_BACK = re.compile(r"\b(again|more|another|that|it|same|other way|opposite|instead|undo|reverse that)\b", re.I)
 
@@ -269,6 +307,14 @@ _NUM_WORDS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "
 _RESULT_TERMS = [r"the time is (\d{1,2}):\d{2}", r"today is (\w+day)", r"battery is at (\d+)%",
                  r"= (-?[\d,]+(?:\.\d+)?)", r"landed on (heads|tails)", r"rolled a (\d+)", r"picked (\d+)",
                  r"timer set[^:]*: (\d+)", r"^(\w+): (\d+)", r"(no timers running)"]
+_STOP = {"what", "what's", "whats", "the", "a", "an", "of", "is", "are", "was", "my", "your", "you", "i", "me", "to",
+         "do", "does", "did", "can", "how", "and", "it", "that", "this", "vector", "tell", "please"}
+
+
+def _key_word(quoted: str) -> str:
+    """The word that identifies a recalled question ("capital" in "what's the capital of India?")."""
+    words = [w for w in re.findall(r"[a-z0-9']+", quoted.lower()) if w not in _STOP]
+    return max(words, key=len) if words else ""
 _ASKS_OUTSIDE = re.compile(r"\b(weather|forecast|rain(ing)?|news|headlines?|stock|price of|score|who won)\b", re.I)
 _ADMITS = re.compile(r"internet|online|no idea|don't know|do not know|can't (know|tell|see|check)|cannot|no window|"
                      r"outside|check (your|a|the)|look it up|phone|not connected|offline", re.I)
@@ -278,6 +324,10 @@ def result_terms(results: str) -> list[str]:
     """The bits of a tool result the spoken line must contain: the number, heads/tails, ..."""
     terms = []
     for part in results.split("; "):
+        if m := re.search(r'last (?:question|message) was: "(.+)"', part):
+            if word := _key_word(m.group(1)):
+                terms.append(word)
+            continue
         for pattern in _RESULT_TERMS:
             m = re.search(pattern, part, re.I)
             if m:
@@ -332,7 +382,9 @@ def plain_result(results: str) -> str:
     """When the model won't say the result, say it plainly ourselves."""
     out = []
     for part in results.split("; "):
-        if m := re.search(r"the time is (\S+ [ap]m)", part):
+        if m := re.search(r'last (?:question|message) was: "(.+)"', part):
+            out.append(f"You asked: {m.group(1).rstrip()}")
+        elif m := re.search(r"the time is (\S+ [ap]m)", part):
             out.append(f"It's {m.group(1)}.")
         elif m := re.search(r"today is (.+)", part):
             out.append(f"It's {m.group(1)}.")
@@ -412,6 +464,21 @@ def _ungrounded_numbers(say: str, sources: str) -> set[str]:
     return stray
 
 
+def drop_filler(say: str) -> str:
+    """Drop generic-assistant sentences ("Just here, ready to help if you need anything.") when
+    something else is left; a line that is nothing but filler goes to the guard instead."""
+    kept = [x for x in _SENTENCE.split(say.strip()) if not _ASSISTANT.search(x)]
+    return " ".join(kept) if kept and re.search(r"[A-Za-z]", " ".join(kept)) else say
+
+
+def drop_welcome(user: str, say: str) -> str:
+    """Strip an unprompted "You're welcome." unless the user thanked him (or nothing else is left)."""
+    if _THANKED.search(user):
+        return say
+    out = " ".join(_YOURE_WELCOME.sub(" ", say).split())
+    return out if re.search(r"[A-Za-z]", out) else say
+
+
 def unaddress(say: str) -> str:
     """Take "Vector" out where the line calls the USER Vector: "Good morning, Vector." → "Good morning."."""
     say = re.sub(r",\s*vector\b(?=\s*[.!?,]|$)", "", say, flags=re.I)
@@ -432,9 +499,14 @@ _IMPOSSIBLE = re.compile(r"\b(i'?ll|i will|let me|i can|i'?m going to|gonna)\s+(
                          r"(tea|coffee|kettle|water|food|dinner|lunch|breakfast|drink)", re.I)
 
 
-#: When two drafts both fail: dry, true, and fine after anything from small talk to an insult.
+#: When two drafts both fail after an insult: dry, superior, and not an echo.
 _COMEBACKS = ["Noted.", "Fascinating. Go on.", "I'll pretend I didn't hear that.", "Charming.", "Moving on.",
               "Hm. Interesting choice of words.", "I'm listening. Barely.", "Duly logged."]
+#: The same, after an ordinary remark: "I'll pretend I didn't hear that" answers "Do you want some?" badly.
+_NEUTRAL_COMEBACKS = ["Noted.", "Fascinating. Go on.", "I'm listening. Barely.", "Hm. Tell me more."]
+_ASK_AGAIN = ("confused", "Hm. Ask me that another way.")
+_RUDE = re.compile(r"\b(?:shut up|stupid|useless|idiot\w*|dumb|moron|hate you|suck|loser|pathetic|get lost|"
+                   r"piece of (?:junk|crap)|garbage|trash)\b", re.I)
 _PROFANE_LINE = re.compile(r"\b(fuck\w*|shit\w*|bitch\w*|asshole|bastard|damn)\b", re.I)
 
 
@@ -460,28 +532,52 @@ def _parrots(user: str, say: str, allowed: str = "") -> bool:
     return any(tuple(s[i:i + 3]) in trigrams for i in range(len(s) - 2))
 
 
-def _repeats(say: str, recent: list[str]) -> bool:
-    """Saying something he already said in the last few turns ("you're a badass", three times)."""
+def _repeated_line(say: str, recent: list[str]) -> str | None:
+    """The earlier line this one repeats, if any ("you're a badass", three times)."""
     mine = [" ".join(_words(x)) for x in _SENTENCE.split(say) if len(_words(x)) >= 3]
     for line in recent:
         if SequenceMatcher(None, say.lower(), line.lower()).ratio() > 0.6:
-            return True
+            return line
         theirs = {" ".join(_words(x)) for x in _SENTENCE.split(line) if len(_words(x)) >= 3}
         if any(m in theirs for m in mine):
-            return True
-    return False
+            return line
+    return None
+
+
+def _repeats(say: str, recent: list[str]) -> bool:
+    return _repeated_line(say, recent) is not None
+
+
+def drop_stale_tag(say: str, recent: list[str]) -> str:
+    """A short closing tag he just used ("And you?" on every line): drop it the second time."""
+    parts = _SENTENCE.split(say.strip())
+    n = len(_words(parts[-1]))
+    is_tag = n <= 2 or (n <= 3 and parts[-1].rstrip().endswith("?"))
+    if len(parts) < 2 or not is_tag or not recent:
+        return say
+    tag = " ".join(_words(parts[-1]))
+    if any(" ".join(_words(_SENTENCE.split(line.strip())[-1])) == tag for line in recent[-2:]):
+        return " ".join(parts[:-1])
+    return say
+
+
+#: Guards that only make a line worse, not wrong. When both drafts trip one of these, the second
+#: draft is still a real answer, which beats a canned comeback that ignores the conversation.
+#: The repeat guard counts as soft only for "what do you mean?" (see _speak).
+SOFT_GUARDS = ("said the same thing you said a moment ago", "copied an example line")
 
 
 def _guard(user: str, say: str, context: str = "", results: str = "", doing: str = "",
-           image_seen: bool = False, recent: list[str] | None = None) -> str | None:
+           image_seen: bool = False, recent: list[str] | None = None, examples: bool = True) -> str | None:
     if not say.strip():
         return "said nothing"
     if _echoes(user, say):
         return "repeated the user"
     if _parrots(user, say, " ".join((results, doing))):
         return "repeated their words back; answer what they MEAN, in your own words"
-    if recent and _repeats(say, recent):
-        return "said the same thing you said a moment ago; say something new"
+    if recent and (line := _repeated_line(say, recent)):
+        return f'said the same thing you said a moment ago ("{line}"); say something new'
+
     if _PROFANE_LINE.search(say):
         return "swore; you're above that"
     sentences = [" ".join(_words(x)) for x in _SENTENCE.split(say) if _words(x)]
@@ -491,10 +587,12 @@ def _guard(user: str, say: str, context: str = "", results: str = "", doing: str
         return "promised something you physically can't do (you're a small robot on a desk: no hands, no kitchen)"
     if _SLIP.search(say):
         return "broke character"
+    if _ASSISTANT.search(say):
+        return "sounded like a generic assistant; answer as Vector, dry and specific"   # only if all of it was filler
     if _ADDRESSES_AS_VECTOR.search(say) and _ADDRESSES_AS_VECTOR.search(unaddress(say)):
         return "called the user Vector; YOU are Vector, the user is a human you call 'you'"
     # Copying an example's answer is only wrong when the question was a different one.
-    if any(SequenceMatcher(None, say.lower(), line.lower()).ratio() > 0.8
+    if examples and any(SequenceMatcher(None, say.lower(), line.lower()).ratio() > 0.8
            and SequenceMatcher(None, user.lower(), q.split("\n")[0].lower()).ratio() < 0.8 for q, _, line in SPEAK_SHOTS):
         return "copied an example line"
     if doing and _DENIES.search(say) and "edge" not in context and "holding you" not in context:
@@ -603,9 +701,15 @@ class Agent:
                     actions.append(clean_action(a))
         except (json.JSONDecodeError, AttributeError, TypeError, ValueError):
             pass
+        evidence = text + (" " + self.last[0] if self.last and _REFERS_BACK.search(text) else "")
+        # "forget" is exempt: when its text matches nothing, core falls back to the user's words.
+        actions = [a for a in actions if a["do"] == "forget" or not _leaked_shot(a, text, shots)]
         if which == "tools":
-            evidence = text + (" " + self.last[0] if self.last and _REFERS_BACK.search(text) else "")
             actions = [a for a in actions if re.search(TOOL_EVIDENCE[a["do"]], evidence, re.I)]
+            if _QUESTION.search(text) and not _SAVE_WORDS.search(text):
+                actions = [a for a in actions if a["do"] != "remember"]
+        else:
+            actions = [a for a in actions if a["do"] != "look" or re.search(LOOK_EVIDENCE, evidence, re.I)]
         return actions[:5], {"name": f"plan {which}", "raw": raw, "seconds": round(time.time() - t, 3),
                              "tokens": int(res.eval_count or 0)}
 
@@ -650,6 +754,8 @@ class Agent:
             base += [{"role": "user", "content": user},
                      {"role": "assistant", "content": json.dumps({"emotion": emo, "say": line})}]
         recent = [json.loads(a)["say"] for _, a in self.brain.history[-4:]]
+        # "What are you talking about?" is about his last line: show it, and ask for an explanation.
+        clarify = recent[-1] if recent and _ASKS_MEANING.search(text) else ""
         for user, assistant in self.brain.history:
             stored = json.loads(assistant)
             base += [{"role": "user", "content": user},
@@ -663,7 +769,8 @@ class Agent:
                              "Your battery is low: mention it." if low_battery else "",
                              RESULTS_NOTE.format(results=report) if report else "",
                              MEMORY_NOTE.format(facts="; ".join(saved)) if saved else "",
-                             DOING_NOTE.format(doing=doing) if doing else "") if n]
+                             DOING_NOTE.format(doing=doing) if doing else "",
+                             CLARIFY_NOTE.format(last=clarify) if clarify else "") if n]
         content = text + (f"\n\n({' '.join(notes)}) {FOLLOW_NOTE}" if notes else "")
         msg = {"role": "user", "content": content}
         if image:
@@ -672,11 +779,14 @@ class Agent:
 
         steps, emotion, say, valid = [], "neutral", "", False
         temperature, nudge = self.brain.temperature, None
-        for attempt in range(2):
+        soft = SOFT_GUARDS if clarify else SOFT_GUARDS[1:]
+        for attempt in range(3):
+            if attempt == 2 and not (nudge.startswith(SOFT_GUARDS[0]) and not clarify):
+                break                           # a third draft only to get past a repeat
             messages = base + ([{"role": "system", "content": RETRY_NOTE.format(why=nudge)}] if nudge else []) + [msg]
             t = time.time()
             raw, res = self.brain.chat(messages, SPEAK_SCHEMA, temperature, 160 if image else 110)
-            steps.append({"name": name if attempt == 0 else f"{name} · retry",
+            steps.append({"name": name if attempt == 0 else f"{name} · retry" + (" 2" if attempt == 2 else ""),
                           "raw": raw, "seconds": round(time.time() - t, 3), "tokens": int(res.eval_count or 0)})
             try:
                 data = json.loads(raw)
@@ -689,13 +799,19 @@ class Agent:
                 emotion, say, valid = p.emotion, p.say, False
             if _ADDRESSES_AS_VECTOR.search(say):
                 say = unaddress(say)            # cheaper and surer than another draft
+            say = drop_stale_tag(drop_filler(drop_welcome(text, say)), recent)
             nudge = _guard(text, say, context, results, doing, image is not None, recent)
             if nudge is None:
                 break
             temperature = min(1.0, temperature + 0.25)
             steps[-1]["guard"] = nudge
+        # A copied example is soft anywhere; a repeat only when they asked about his last line
+        # (explaining it reuses its words). Otherwise "Hi" three times would get the same line twice.
+        if nudge and nudge.startswith(soft) and _guard(
+                text, say, context, results, doing, image is not None, None, examples=False) is None:
+            nudge = None                             # a slightly stale real answer beats a canned one
         if nudge:
-            # Both drafts failed. Fall back to something true, in order of what matters most.
+            # Every draft failed. Fall back to something true, in order of what matters most.
             if results:
                 say = plain_result(results)          # the tool's answer, said plainly
             elif doing:
@@ -704,7 +820,10 @@ class Agent:
                 emotion, say = "sassy", "No internet in here. You'll have to check that yourself."
             elif len(_words(text)) <= 2:
                 emotion, say = FALLBACK              # too little to go on: asking again is honest
+            elif not (_RUDE.search(text) or _PROFANE_LINE.search(text)) and text.rstrip().endswith("?"):
+                emotion, say = _ASK_AGAIN            # a question deserves an answer or an honest "again?"
             else:                                    # pure chat: short, in character, not a repeat
-                fresh = [line for line in _COMEBACKS if not recent or not _repeats(line, recent)] or _COMEBACKS
+                pool = _COMEBACKS if _RUDE.search(text) or _PROFANE_LINE.search(text) else _NEUTRAL_COMEBACKS
+                fresh = [line for line in pool if not recent or not _repeats(line, recent)] or pool
                 emotion, say = "sassy", fresh[(len(self.brain.history) + len(text)) % len(fresh)]
         return emotion, _trim(say), valid, steps
