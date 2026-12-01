@@ -30,6 +30,7 @@ import re
 import statistics
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
@@ -40,7 +41,7 @@ from src import expressions
 from src.audio.asr import Ear
 from src.audio.listener import Listener
 from src.audio.voice import Voice
-from src.audio.wake import WakeMatcher
+from src.audio.wake import WakeMatcher, tokens
 from src.brain import BODY, TOOLS, Brain, Reply
 from src import tools
 from src.robot import Robot
@@ -65,6 +66,25 @@ SLEEP_EYE = (0.62, 0.15)
 THINKING_EYE = (0.85, 0.3)
 MAX_TURNS_KEPT = 60
 MAX_IGNORED_KEPT = 12
+#: In the conversation window, a sentence without his name less likely than this to be for him
+#: is room talk. On 32 labelled follow-ups: no real reply dropped (with `_ALWAYS_FOR_HIM`),
+#: 2 of 13 asides let in ("Can you send me that link on Slack?" sounds like it's for him).
+#: At 0.3, "Honey, did you feed the cat?" got in after a vague line of his, and his answer to
+#: it then made the next real replies look like they weren't for him.
+ADDRESSED_MIN = 0.4
+#: Backchannel and filler: never a request, even inside the window ("Okay.", "Uh-huh.", "Set.").
+_FILLER = {"okay", "ok", "k", "uh", "huh", "uh-huh", "mhm", "mm", "mmm", "hmm", "hm", "um", "yeah", "yep", "yup",
+           "right", "cool", "nice", "wow", "oh", "ah", "aha", "lol", "haha", "ha", "alright", "sure", "set",
+           "got", "it", "i", "see", "so", "well", "fine", "great", "good"}
+#: One-word sentences that do mean something to him after he speaks.
+_SHORT_OK = {"yes", "no", "nope", "why", "what", "how", "when", "where", "who", "really", "again", "more",
+             "anything", "nothing", "please", "thanks", "stop", "louder", "quieter", "faster", "slower", "left",
+             "right", "up", "down", "spin", "dance", "seriously", "explain"}
+#: Ends the conversation: answer it, then his name is needed again.
+_ENDS = re.compile(r"^\W*(?:(?:ok(?:ay)?|alright|thanks|thank you)\W+)*(?:that'?s (?:all|it|enough)|never ?mind|"
+                   r"bye|good ?bye|see you|good ?night|later|stop listening|leave me alone|we'?re done|i'?m done)\b", re.I)
+#: Always taken in the window, whatever the check says: about his last line, or "why?".
+_ALWAYS_FOR_HIM = re.compile(r"^\W*(?:why|how come)\b", re.I)
 
 
 @dataclass
@@ -81,6 +101,7 @@ class Turn:
     at: float
     source: str                         # voice | push | typed | touch
     text: str
+    heard: str = ""                     # voice: the raw transcript, before the name and any echo were cut
     stages: list[Stage] = field(default_factory=list)
     first: dict | None = None
     final: dict | None = None
@@ -92,6 +113,21 @@ class Turn:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+def _is_filler(text: str) -> bool:
+    """Backchannel or a stray word: never a request on its own, even mid-conversation."""
+    words = re.findall(r"[a-z']+", text.lower().replace("-", " "))
+    if not words:
+        return True
+    if all(w in _FILLER or w == "huh" for w in words):
+        return True
+    return len(words) == 1 and words[0] not in _SHORT_OK
+
+
+def _asks_meaning(text: str) -> bool:
+    from src.agent import _ASKS_MEANING
+    return bool(_ASKS_MEANING.search(text))
 
 
 class Core:
@@ -112,6 +148,10 @@ class Core:
         self.timers = tools.Timers(on_done=lambda t: self._jobs.put(("timer", t.label, {})),
                                    on_change=lambda: self._emit({"type": "timers", "timers": self.timer_list()}))
         self.sleeping = False
+        self._last_said = ""
+        self._history_steps = 0             # how far back "what did I ask before that?" has gone
+        self.follow_kind = "summons"        # summons: one sentence after "Yes?"; conversation: until quiet
+        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="core")
         self.voice.volume = settings.volume
 
         self.turns: list[Turn] = []
@@ -248,7 +288,7 @@ class Core:
     # ── Hearing ─────────────────────────────────────────────────────────────
 
     def _update_listening(self) -> None:
-        self.listener.set_enabled(not self.muted and not self._speaking)
+        self.listener.set_enabled(not self.muted and not self._speaking, hold=self._speaking and not self.muted)
 
     def _on_listener_event(self, event: str) -> None:
         if event == "hearing" and not self._busy:
@@ -272,7 +312,7 @@ class Core:
                 log.warning("transcription failed: %s", e)
                 text = ""
             stt_s = time.time() - started
-            meta = {**meta, "stt_s": round(stt_s, 3)}
+            meta = {**meta, "stt_s": round(stt_s, 3), "heard": text}
             if self._turn_running and STOP_WORDS.match(text):
                 # "Vector, stop!" while he's moving or talking: act now, don't queue a turn.
                 self._abort.set()
@@ -280,6 +320,7 @@ class Core:
                 self._emit({"type": "stopped", "text": text})
                 self._busy = self._turn_running
                 continue
+            text = self._strip_own_echo(text)
             command = self._gate(text, meta)
             if command is None:
                 self._busy = False
@@ -287,11 +328,24 @@ class Core:
                 continue
             self._jobs.put(("voice", command, meta))
 
+    def _strip_own_echo(self, text: str) -> str:
+        """The listener keeps a little audio from while he spoke, so a transcript can open with his
+        own last line ("Yes? Turn left."), especially from the robot's speaker. Cut it off."""
+        said = re.findall(r"[a-z0-9']+", (self._last_said or "").lower())
+        if not said or not text:
+            return text
+        m = re.match(r"^\W*" + r"\W+".join(map(re.escape, said)) + r"(?![a-z0-9'])\W*", text, re.I)
+        return text[m.end():] if m else text
+
     def _gate(self, text: str, meta: dict) -> str | None:
         """Was this said to Vector? Returns the request, "" for a bare summons, None if not.
 
-        Every request starts with his name. The one exception is the sentence right after a
-        bare "Vector?" or a tap: he answered "Yes?", so that one sentence needs no name."""
+        A conversation starts with his name. After that it can carry on without it:
+        - after a bare "Vector?" or a tap he answered "Yes?", so the next sentence is his;
+        - after he answers, for `follow_up_s` seconds, the next sentence without his name is
+          taken too, unless it's filler ("Okay.", "Uh-huh.") or, once the turn starts, the model
+          judges it was said to someone else (see `_turn`). Each answer reopens the window,
+          so a conversation keeps going until you stop talking or say "that's all"."""
         text = text.strip()
         if not text:
             return None
@@ -299,16 +353,28 @@ class Core:
             return text
         command = self.wake.match(text)
         if command is None and time.time() < self.follow_until:
-            command = text
+            if self.follow_kind == "summons":
+                command = text
+            elif not _is_filler(text):
+                # His name anywhere ("What was my last question, Vector?") settles it; otherwise
+                # it's checked against his last line when the turn starts.
+                if not any(self.wake.is_name(t) for t in tokens(text)):
+                    meta["unnamed"] = True
+                command = text
+            else:
+                return None                     # filler: ignored, and the window stays open
         if command is not None:
-            self.follow_until = 0.0  # one sentence, then his name is needed again
+            if not meta.get("unnamed"):
+                self.follow_until = 0.0         # the turn's answer decides what comes next
             return command
+        self._ignore(text, near=self.wake.nearest(text))
+        return None
+
+    def _ignore(self, text: str, near: float = 0.0) -> None:
         # Kept in memory only (never written to disk) so the Lab can show near misses.
-        near = self.wake.nearest(text)
         self.ignored.append({"text": text, "near": round(near, 2), "at": time.time()})
         del self.ignored[:-MAX_IGNORED_KEPT]
         self._emit({"type": "ignored", "ignored": self.ignored})
-        return None
 
     def _resting_state(self) -> str:
         if self.muted:
@@ -323,6 +389,7 @@ class Core:
         while True:
             source, text, meta = self._jobs.get()
             summons = source == "touch" or (source == "voice" and text == "")
+            answered = False
             self._busy = self._turn_running = True
             self._abort.clear()
             try:
@@ -332,15 +399,23 @@ class Core:
                     self._wake_if_sleeping()
                     self._summoned(touch=source == "touch")
                 else:
-                    self._turn(source, text, meta)
+                    answered = self._turn(source, text, meta)
             except Exception as e:  # noqa: BLE001 — one bad turn must not kill the worker
                 log.exception("turn failed")
                 self._emit({"type": "error", "message": f"{type(e).__name__}: {e}"[:200]})
             finally:
                 self.robot.set_eyes(*(SLEEP_EYE if self.sleeping else expressions.IDLE_EYE))
                 self._speaking = False
-                # Only "Yes?" (a bare summons or a tap) waits for the request without his name.
-                self.follow_until = time.time() + self.settings.follow_up_s if summons and not self.sleeping else 0.0
+                # "Yes?" waits for one sentence; an answer keeps the conversation open. Not after a
+                # timer, while asleep, after "that's all", or when the sentence wasn't for him
+                # (then the window he had stays as it was).
+                if answered is None:
+                    pass
+                elif self.sleeping or not (summons or answered) or (answered and _ENDS.search(text)):
+                    self.follow_until = 0.0
+                else:
+                    self.follow_kind = "summons" if summons else "conversation"
+                    self.follow_until = time.time() + self.settings.follow_up_s
                 self._busy = self._turn_running = False
                 self._update_listening()
                 self._set_state(self._resting_state())
@@ -358,7 +433,7 @@ class Core:
     def _turn(self, source: str, text: str, meta: dict) -> None:
         origin = time.time()
         turn = Turn(id=next(self._ids), at=origin, source="push" if meta.get("push_to_talk") else source,
-                    text=text)
+                    text=text, heard=meta.get("heard", ""))
 
         # Voice turns start when the user stopped talking: the end-of-speech pause and the
         # transcription already happened, so they're placed before this moment.
@@ -388,12 +463,31 @@ class Core:
                 return
             turn.stages.append(Stage(name, kind, round(start - origin, 3), round(time.time() - start, 3)))
 
-        woken = self._wake_if_sleeping()
+        # No name, in the conversation window: was it for him? Asked alongside the plan, so it
+        # costs no time; planning has no side effects, so a "no" just drops the turn.
+        check = None
+        if meta.get("unnamed") and not (_ALWAYS_FOR_HIM.search(text) or _ENDS.search(text) or _asks_meaning(text)):
+            check = self._pool.submit(self.brain.addressed, self._last_said, text)
+        prev_last = self.brain.agent.last
+
+        woken = self._wake_if_sleeping() if check is None else False
         self._set_state("thinking")
         self.robot.set_eyes(*THINKING_EYE)
         t = time.time()
         repeat = self._ASKS_REPEAT.search(text) and self.turns
         first = self.brain.plan(text) if not repeat else Reply(self.turns[-1].final["emotion"], "", [], "{}", True, 0.0)
+        if check is not None:
+            try:
+                chance = check.result(timeout=10)
+            except Exception as e:  # noqa: BLE001 — if the check fails, assume it was for him
+                log.warning("addressed check failed: %s", e)
+                chance = 1.0
+            if chance < ADDRESSED_MIN:
+                log.info("not for him (%.2f): %r", chance, text)
+                self.brain.agent.last = prev_last
+                self._ignore(text)
+                self.robot.set_eyes(*expressions.IDLE_EYE)
+                return None
         stage("Plan", "llm", t, first)
         turn.first = first.to_dict()
         acts = first.actions
@@ -453,19 +547,29 @@ class Core:
                     "actions": post, "you": text, "source": turn.source, "looked": turn.looked,
                     "tools": [a for a in turn.actions_done if "result" in a]})
 
-        # Face and voice together; the emotion's animation plays while he talks.
+        # Face, voice and moves together: he spins while he says he's spinning. The emotion's
+        # animation only plays when there are no moves (both would drive the head and lift).
+        # The robot's built-in voice is a behaviour like the moves, so it still goes first.
         self._set_state("speaking")
         self.robot.set_eyes(emo.hue, emo.sat)
         t = time.time()
-        anim = threading.Thread(target=self.robot.play_trigger,
-                                args=(expressions.trigger_for(final.emotion),), daemon=True)
         builtin = self.settings.voice == "vector" and self.robot.can_speak_builtin()
-        if builtin:
-            anim.run()  # say_text is itself a behaviour: one at a time
-        else:
-            anim.start()
+        mover = None
+        if post and not builtin and not self._abort.is_set():
+            mover = threading.Thread(target=self._act, args=(post, turn), name="moves", daemon=True)
+            move_t = time.time()
+            mover.start()
+        anim = None
+        if not post:
+            anim = threading.Thread(target=self.robot.play_trigger,
+                                    args=(expressions.trigger_for(final.emotion),), daemon=True)
+            if builtin:
+                anim.run()  # say_text is itself a behaviour: one at a time
+                anim = None
+            else:
+                anim.start()
         spoken = self._say(final.say, final.emotion)
-        if not builtin:
+        if anim is not None:
             anim.join(timeout=12)
         turn.spoken = asdict(spoken)
         # Split so the waterfall shows when you actually hear him, not just when he's done.
@@ -473,7 +577,12 @@ class Core:
         turn.stages.append(Stage("Voice starts", "say", round(t - origin, 3), round(heard_at, 3)))
         turn.stages.append(Stage("Speaking", "say", round(t - origin + heard_at, 3), round(time.time() - t - heard_at, 3)))
 
-        if post and not self._abort.is_set():
+        if mover is not None:
+            if mover.is_alive():
+                self._set_state("acting")       # still moving after the line ended
+            mover.join()
+            stage("Move", "move", move_t)
+        elif post and not self._abort.is_set():  # built-in voice: moves after the line
             t = time.time()
             self._set_state("acting")
             self._act(post, turn)
@@ -483,8 +592,10 @@ class Core:
         self.turns.append(turn)
         del self.turns[:-MAX_TURNS_KEPT]
         self._emit({"type": "turn", "turn": turn.to_dict(), "model": self.model_info()})
+        return True
 
     def _say(self, text: str, emotion: str):
+        self._last_said = text
         self._speaking = True
         self._update_listening()
         try:
@@ -612,6 +723,10 @@ class Core:
     _ASKS_REPEAT = re.compile(r"^\W*(?:sorry\W+|what\W+)?(?:can you |could you |please )?(?:say that again|say it again|"
                               r"repeat that|repeat yourself|come again|pardon|what did you (?:just )?say|"
                               r"(?:i )?didn'?t (?:catch|hear) (?:that|you))\b", re.I)
+    #: "What was my last question?": answered from the conversation, not the model's memory of it.
+    _ASKS_HISTORY = re.compile(r"\b(?:what (?:was|were|is) (?:my|the) (?:last|previous) (?:question|thing i (?:said|asked))|"
+                               r"what did i (?:just )?(?:ask|say|tell you)|what was i (?:just )?(?:saying|asking)|"
+                               r"what (?:were we|was i) (?:just )?talking about|(?:the one|the question|what about|and) before that)\b", re.I)
     _ASKS_TIME = re.compile(r"\b(what time|the time|time is it|what'?s the time|o'?clock)\b", re.I)
     _ASKS_DAY = re.compile(r"\b(what day|what'?s the date|today'?s date|which day|what date|day is it|date today)\b", re.I)
     _ASKS_BATTERY = re.compile(r"\b(battery|charge level|how charged|power level)\b", re.I)
@@ -625,6 +740,16 @@ class Core:
             out.append(f"the time is {now.strftime('%I').lstrip('0')}:{now.strftime('%M %p').lower()}")
         if self._ASKS_DAY.search(text):
             out.append(f"today is {now.strftime('%A')} {now.day} {now.strftime('%B')}")
+        if self._ASKS_HISTORY.search(text):
+            # Questions about the conversation itself don't count; each "before that" in a row of
+            # them steps one further back.
+            before = len(re.findall(r"\bbefore (?:that|then|it)\b", text, re.I))
+            chained = bool(self.turns) and bool(self._ASKS_HISTORY.search(self.turns[-1].text))
+            self._history_steps = (self._history_steps if chained and before else 0) + before
+            earlier = [t.text for t in self.turns if t.text and t.source != "touch" and not self._ASKS_HISTORY.search(t.text)]
+            back = 1 + self._history_steps
+            asked = earlier[-back] if len(earlier) >= back else None
+            out.append(f'their last question was: "{asked}"' if asked else "they haven't asked you anything yet")
         if self._ASKS_BATTERY.search(text):
             s = self.robot.sensors()
             out.append(f"battery is at {round(s.battery * 100)}%{' and charging' if s.charging else ''}")

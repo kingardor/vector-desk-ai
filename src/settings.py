@@ -27,7 +27,7 @@ class Settings:
     wake_words: list[str] = field(default_factory=lambda: ["vector"])
     vad_threshold: float = 0.5            # Silero speech probability
     end_pause_s: float = 0.6              # silence that ends an utterance
-    follow_up_s: float = 8.0              # after a bare "Vector?" or a tap: how long he waits for the request
+    follow_up_s: float = 8.0              # after "Yes?" or an answer: how long you can go on without his name
     persona: str | None = None            # None = prompts/persona.txt
 
     def persona_text(self) -> str:

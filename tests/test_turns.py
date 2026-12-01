@@ -189,13 +189,13 @@ def running(make_core):
     return start
 
 
-def test_worker_resets_eyes_and_needs_the_name_again(running, fake_robot, scripted):
+def test_worker_resets_eyes_and_opens_the_conversation(running, fake_robot, scripted):
     core = running(fake_robot)
     core.command("text", {"text": "Hi"})
     assert wait_for(lambda: core.turns)
-    assert wait_for(lambda: core.state == "idle" and not core._busy)
+    assert wait_for(lambda: core.state == "following" and not core._busy)
     assert fake_robot.calls[-1] == ("eyes", *expressions.IDLE_EYE)
-    assert core.follow_until <= time.time()
+    assert core.follow_until > time.time() and core.follow_kind == "conversation"
 
 
 def test_bare_summons_answers_without_the_brain(running, fake_robot, scripted):
@@ -228,16 +228,86 @@ def test_timer_ringing_opens_no_window(running, fake_robot, scripted):
 
 def test_chatter_after_an_answer_is_ignored(running, fake_robot, scripted):
     # Replayed from a real session: after each answer, room chatter used to become a request
-    # ("Set." started a timer) and every reply reopened the window.
+    # ("Set." started a timer). Filler never gets in, even mid-conversation.
     core = running(fake_robot)
     core._jobs.put(("voice", "give me a high five", {}))
-    assert wait_for(lambda: core.turns and core.state == "idle" and not core._busy)
-    for chatter in ("Okay.", "Set.", "Uh-huh.", "Bobbleton.", "Jesus is gonna belch if you don't perform well.",
-                    "And show me what it's like to be scared, Vector."):
+    assert wait_for(lambda: core.turns and core.state == "following" and not core._busy)
+    for chatter in ("Okay.", "Set.", "Uh-huh.", "Bobbleton.", "Yeah.", "Got it."):
         assert core._gate(chatter, {}) is None, chatter
-    assert [i["text"] for i in core.ignored[-2:]] == ["Jesus is gonna belch if you don't perform well.",
-                                                      "And show me what it's like to be scared, Vector."]
-    assert core._gate("Vector, show me what it's like to be scared", {}) == "show me what it's like to be scared"
+    assert core.follow_until > time.time()                    # filler doesn't close the window
+    meta = {}
+    assert core._gate("Jesus is gonna belch if you don't perform well.", meta) is not None
+    assert meta.get("unnamed")                                # a sentence: up to the model to judge
+
+
+def test_room_talk_in_the_window_is_dropped(running, fake_robot, scripted, monkeypatch):
+    core = running(fake_robot)
+    core._jobs.put(("voice", "give me a high five", {}))
+    assert wait_for(lambda: core.turns and core.state == "following" and not core._busy)
+    window = core.follow_until
+    monkeypatch.setattr(core.brain, "addressed", lambda last, heard: 0.02)
+    meta = {}
+    command = core._gate("Honey, did you feed the cat?", meta)
+    core._jobs.put(("voice", command, meta))
+    assert wait_for(lambda: core.ignored and core.ignored[-1]["text"] == "Honey, did you feed the cat?")
+    assert wait_for(lambda: not core._busy)
+    assert len(core.turns) == 1                               # no turn, no reply
+    assert core.follow_until == window and core.state == "following"
+
+
+def test_conversation_carries_on_without_the_name(running, fake_robot, scripted, monkeypatch):
+    core = running(fake_robot)
+    asked = []
+    monkeypatch.setattr(core.brain, "addressed", lambda last, heard: asked.append((last, heard)) or 0.9)
+    scripted.speak = [{"emotion": "neutral", "say": "Fine, I'm here."}, {"emotion": "sad", "say": "Meetings. My condolences."}]
+    core._jobs.put(("voice", "how's it going", {}))
+    assert wait_for(lambda: len(core.turns) == 1 and core.state == "following" and not core._busy)
+    meta = {}
+    core._jobs.put(("voice", core._gate("Meetings all day.", meta), meta))
+    assert wait_for(lambda: len(core.turns) == 2 and not core._busy)
+    assert asked == [("Fine, I'm here.", "Meetings all day.")]
+    assert core.follow_until > time.time()                    # and it stays open after that answer
+
+
+@pytest.mark.parametrize("text", ["What are you talking about?", "Why? I'm not going to ask for it.", "I don't get it."])
+def test_replies_about_his_line_skip_the_check(running, fake_robot, scripted, monkeypatch, text):
+    """The 2B model turned these down as room talk; they're always for him."""
+    core = running(fake_robot)
+    monkeypatch.setattr(core.brain, "addressed", lambda last, heard: 0.0)
+    core._jobs.put(("voice", "how's it going", {}))
+    assert wait_for(lambda: len(core.turns) == 1 and core.state == "following" and not core._busy)
+    meta = {}
+    core._jobs.put(("voice", core._gate(text, meta), meta))
+    assert wait_for(lambda: len(core.turns) == 2)
+
+
+def test_thats_all_ends_the_conversation(running, fake_robot, scripted):
+    core = running(fake_robot)
+    core._jobs.put(("voice", "okay that's all, thanks", {}))
+    assert wait_for(lambda: core.turns and not core._busy)
+    assert wait_for(lambda: core.state == "idle") and core.follow_until <= time.time()
+
+
+def test_moves_run_while_he_speaks(running, fake_robot, scripted, monkeypatch):
+    core = running(fake_robot)
+    spans = {}
+
+    def slow_speak(text, emotion, engine, abort):
+        from src.audio.voice import Spoken
+        spans["voice"] = (time.time(), None)
+        time.sleep(0.4)
+        spans["voice"] = (spans["voice"][0], time.time())
+        return Spoken(engine="omni")
+
+    monkeypatch.setattr(core.voice, "speak", slow_speak)
+    real_drive = fake_robot.drive
+    monkeypatch.setattr(fake_robot, "drive", lambda mm: spans.setdefault("drive", time.time()) and real_drive(mm))
+    scripted.plan = [[act("forward", 5)]]
+    scripted.speak = [{"emotion": "excited", "say": "Rolling."}]
+    core._jobs.put(("voice", "come here", {}))
+    assert wait_for(lambda: core.turns and not core._busy)
+    assert spans["drive"] < spans["voice"][1]           # the move started before his line ended
+    assert ("trigger", expressions.trigger_for("excited")) not in fake_robot.calls   # no clashing animation
 
 
 def test_a_crashing_turn_does_not_kill_the_worker(running, fake_robot, scripted):
@@ -697,3 +767,47 @@ def test_say_that_again_repeats_exactly_without_the_model(make_core, fake_robot,
     calls = len(scripted.calls)
     core._turn("typed", "Sorry, can you say that again?", {})
     assert core.turns[-1].final["say"] == "Bold of you to assume I care." and len(scripted.calls) == calls
+
+
+def test_own_line_echo_is_cut_from_the_transcript(make_core, fake_robot):
+    core = make_core(fake_robot)
+    core._last_said = "Yes?"
+    assert core._strip_own_echo("Yes? Turn left.") == "Turn left."
+    assert core._strip_own_echo("yes, turn left") == "turn left"
+    assert core._strip_own_echo("Yes?") == ""
+    assert core._strip_own_echo("Yesterday was long.") == "Yesterday was long."
+    core._last_said = "What now?"
+    assert core._strip_own_echo("What now? Anything.") == "Anything."
+    assert core._strip_own_echo("What is that?") == "What is that?"
+
+
+def test_what_was_my_last_question_is_answered_from_the_conversation(running, fake_robot, scripted):
+    core = running(fake_robot)
+    scripted.speak = [{"emotion": "curious", "say": "New Delhi."},
+                      {"emotion": "sassy", "say": "You asked about the capital of India. Keep up."}]
+    core._jobs.put(("voice", "what's the capital of India?", {}))
+    assert wait_for(lambda: len(core.turns) == 1 and not core._busy)
+    core._jobs.put(("voice", "what was my last question?", {}))
+    assert wait_for(lambda: len(core.turns) == 2 and not core._busy)
+    user = [c for c in scripted.calls if c["kind"] == "speak"][-1]["messages"][-1]["content"]
+    assert 'their last question was: "what\'s the capital of India?"' in user
+
+
+def test_his_name_anywhere_in_the_window_skips_the_check(running, fake_robot, scripted):
+    core = running(fake_robot)
+    core._jobs.put(("voice", "how's it going", {}))
+    assert wait_for(lambda: core.turns and core.state == "following" and not core._busy)
+    meta = {}
+    assert core._gate("What is my noise question vector?", meta) is not None and not meta.get("unnamed")
+
+
+def test_before_that_steps_back(running, fake_robot, scripted):
+    core = running(fake_robot)
+    for q in ("what's two plus two?", "what's the capital of India?", "what was my last question?",
+              "and what did I ask before that?"):
+        core._jobs.put(("voice", q, {}))
+        assert wait_for(lambda: core.turns and core.turns[-1].text == q and not core._busy)
+    notes = [c["messages"][-1]["content"] for c in scripted.calls
+             if c["kind"] == "speak" and "their last question was" in c["messages"][-1]["content"]]
+    assert 'their last question was: "what\'s the capital of India?"' in notes[0]
+    assert 'their last question was: "what\'s two plus two?"' in notes[-1]

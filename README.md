@@ -44,14 +44,20 @@ mic ─► Silero VAD ─► lfm3-omni ─► wake ─► ┌ plan body  ┐ ─
 ```
 
 1. **Hearing.** The browser streams 16 kHz audio. Silero VAD finds where speech starts and
-   stops, with pre-roll so the first syllable isn't lost. lfm3-omni transcribes it (~0.1 s),
+   stops, with pre-roll so the first syllable isn't lost. The mic is closed while he talks, but
+   the last half second is held, so an answer that starts the moment he stops ("Yes?" →
+   "Anything.") keeps its start instead of arriving as "Thing."; an echo of his own line is cut
+   off the transcript. lfm3-omni transcribes it (~0.1 s),
    with a filter for its habit of narrating noise ("A whoop.") and a speaking-rate check that
    catches it answering instead of transcribing.
 2. **Was that for him?** His name near the start, matched fuzzily and by sound ("Victor",
    "Vecta", "Mekta, what do you see?"). A sentence that only mentions him, or "Vector's
-   battery", doesn't wake him. Every request starts with his name: say just "Vector" and he
-   answers "Yes?", then takes your next sentence without it. "Vector, stop!" while he's moving
-   stops him at once.
+   battery", doesn't wake him. A conversation starts with his name ("Vector, ..." or just
+   "Vector" and he answers "Yes?"), then carries on without it: after each answer he listens
+   for 8 seconds (the Lab's conversation window). Filler ("Okay.", "Uh-huh.") is ignored, and
+   a sentence without his name is checked against his last line, alongside planning so it
+   costs no time: talk meant for someone else in the room is dropped. "That's all" ends it.
+   "Vector, stop!" while he's moving stops him at once.
 3. **Plan.** Three narrow calls in parallel, at temperature 0, each with a JSON schema that
    Ollama enforces: the **body** planner (moves, gestures, the camera), the **tool** planner
    (timers, memory, maths, chance, volume) and the **face**. A tool only runs if the user's own
@@ -63,9 +69,13 @@ mic ─► Silero VAD ─► lfm3-omni ─► wake ─► ┌ plan body  ┐ ─
    echoing the user, calling the user "Vector", breaking character, an invented time or
    measurement, a result left unsaid, made-up weather or news, denying what he's doing,
    parroting your words back, repeating his own earlier lines, swearing, or promising things a
-   desk robot can't do ("I'll brew it for you"). A failed draft gets one retry with a nudge,
-   then an honest fallback. "Say that again?" repeats his last line exactly, without the model.
-6. **Act.** Face, animation and voice together, then the moves. Distances and angles are
+   desk robot can't do ("I'll brew it for you"). Unprompted "You're welcome." and assistant
+   filler ("ready to help if you need anything") are cut. "What are you talking about?" shows
+   him his last line and asks him to explain it. A failed draft gets one retry with a nudge;
+   if the second draft only restates his line when asked what he meant, it's kept, otherwise an honest fallback (a comeback
+   only after rudeness). "Say that again?" repeats his last line exactly, without the model.
+6. **Act.** Face, voice and moves together: he spins while he says he's spinning (with the
+   robot's built-in voice the moves follow the line, since both are behaviours). Distances and angles are
    capped. Being picked up stops the wheels; at a cliff he won't drive forward but can turn and
    back away. Stop (or Esc) halts everything.
 

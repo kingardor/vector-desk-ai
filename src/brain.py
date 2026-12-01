@@ -16,6 +16,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -109,12 +110,38 @@ class Brain:
         self.history.clear()
         self.agent.last = None
 
+    def addressed(self, last: str, heard: str) -> float:
+        """How likely an unnamed sentence, heard right after he spoke, was said to him (0..1).
+        Read from the model's probability of "true", not its yes/no: as a plain answer it turned
+        down a quarter of real replies; as a probability, a low threshold separates them."""
+        res = self.client.chat(
+            model=self.model, keep_alive="30m", format=ADDRESSED_SCHEMA, logprobs=True, top_logprobs=5,
+            options={"temperature": 0.0, "num_predict": 12},
+            messages=[{"role": "system", "content": ADDRESSED_PROMPT},
+                      {"role": "user", "content": f'Vector said: "{last}"\nThen the person said: "{heard}"'}])
+        for lp in getattr(res, "logprobs", None) or []:
+            odds = {t.token.strip(): math.exp(t.logprob) for t in (lp.top_logprobs or [])}
+            yes, no = odds.get("true", 0.0), odds.get("false", 0.0)
+            if yes or no:
+                return yes / (yes + no)
+        try:                                            # no logprobs: fall back to the answer itself
+            return 1.0 if json.loads(res.message.content or "{}").get("to_vector") else 0.0
+        except (json.JSONDecodeError, AttributeError):
+            return 1.0
+
     def chat(self, messages: list[dict], schema: dict, temperature: float, num_predict: int):
         """One constrained call. Returns (raw text, Ollama response)."""
         kwargs = dict(model=self.model, messages=messages, format=schema, keep_alive="30m",
                       options={"temperature": temperature, "num_predict": num_predict})
         res = self.client.chat(**kwargs)
         return (res.message.content or "").strip(), res
+
+
+#: For `Brain.addressed`. Measured on 28 labelled follow-ups (replies vs. room talk).
+ADDRESSED_PROMPT = """Vector is a small desk robot. People near the desk may talk to Vector or to each other, or to someone on the phone.
+Vector just said something, and then a person said something without using his name. Decide if the person was talking TO VECTOR (replying to him, asking him something, or telling him to do something), or to someone else.
+Answer JSON: {"to_vector": true} or {"to_vector": false}."""
+ADDRESSED_SCHEMA = {"type": "object", "properties": {"to_vector": {"type": "boolean"}}, "required": ["to_vector"]}
 
 
 def parse(raw: str) -> Reply:

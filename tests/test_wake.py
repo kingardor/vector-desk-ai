@@ -52,3 +52,11 @@ def test_misheard_name_used_as_address(text, command):
 ])
 def test_sound_alikes_that_are_not_him(text):
     assert m.match(text) is None
+
+
+def test_called_by_name_at_the_end():
+    m = WakeMatcher(["vector"])
+    assert m.match("What was my last question, Vector?") == "What was my last question"
+    assert m.match("Thanks for the help, Victor.") == "Thanks for the help"
+    assert m.match("I gave it to Vector.") is None                # a mention, not an address
+    assert m.match("We talked about it, sector.") is None

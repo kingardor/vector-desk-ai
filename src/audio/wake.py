@@ -109,7 +109,7 @@ class WakeMatcher:
             if tok not in _PREFIXES:
                 break
         if index is None:
-            return None
+            return self._trailing(text)
         name = r"[^a-z']+".join(re.escape(t) for t in toks[index : last + 1])
         normal = _normalise(text)
         m = re.search(rf"\b{name}\b", normal, flags=re.IGNORECASE)
@@ -122,6 +122,14 @@ class WakeMatcher:
             ends.append(total)
         cut = next((i + 1 for i, e in enumerate(ends) if e >= m.end()), len(text))
         return text[cut:].lstrip(" ,.!?;:-").strip()
+
+    def _trailing(self, text: str) -> str | None:
+        """Called by name at the end: "What was my last question, Vector?". Only after a comma,
+        so "I gave it to Vector." stays a mention, not an address."""
+        m = re.search(r",\s*([A-Za-z']+)\W*$", _normalise(text))
+        if m and self.is_name(m.group(1).lower()):
+            return text[: m.start()].strip()
+        return None
 
     def nearest(self, text: str) -> float:
         """Best similarity among the first few tokens. The Lab flags ignored speech that came
