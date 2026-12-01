@@ -165,3 +165,67 @@ def test_reconfigure_keeps_working():
     li.configure(0.6, 0.8)
     stream(li, np.concatenate([silence(0.5), clip("move_and_lift.wav"), silence(1.5)]))
     assert len(got) == 1 and li.threshold == 0.6
+
+
+# ── Listening resumes after Vector speaks ───────────────────────────────────
+
+def _has_voice_start(audio, speech, lead):
+    """Is the very start of the voice (its first 32 ms) inside the utterance? Found by normalised
+    cross-correlation: the int16 round trip changes samples by a hair, so no exact search."""
+    seg = speech[lead:lead + 512].astype(np.float64)
+    a = audio.astype(np.float64)
+    if len(a) < len(seg):
+        return False
+    dots = np.correlate(a, seg, mode="valid")
+    energy = np.sqrt(np.convolve(a * a, np.ones(len(seg)), mode="valid")) * np.linalg.norm(seg)
+    return float(np.max(dots / np.maximum(energy, 1e-12))) > 0.99
+
+
+def test_reply_started_while_he_spoke_keeps_its_first_syllable():
+    """He says "Yes?", the user answers the moment he stops: the start of the answer arrived
+    while the mic was closed. The held tail puts it back ("Anything", not "Thing")."""
+    speech = clip("move_and_lift.wav")
+    lead = int(np.argmax(np.abs(speech) > 0.02))
+    cut = lead + int(0.25 * 16000)                     # the first 250 ms of the voice came in while he spoke
+    li, got, _ = collect()
+    li.set_enabled(False, hold=True)                   # Vector talking
+    stream(li, np.concatenate([silence(0.5), speech[:cut]]))
+    li.set_enabled(True)                               # he stopped
+    stream(li, np.concatenate([speech[cut:], silence(1.5)]))
+    assert len(got) == 1 and _has_voice_start(got[0][0], speech, lead)
+
+
+def test_without_hold_the_start_is_lost():
+    """The old behaviour, and still what happens when muted: the first part is gone."""
+    speech = clip("move_and_lift.wav")
+    lead = int(np.argmax(np.abs(speech) > 0.02))
+    cut = lead + int(0.25 * 16000)
+    li, got, _ = collect()
+    li.set_enabled(False)
+    stream(li, np.concatenate([silence(0.5), speech[:cut]]))
+    li.set_enabled(True)
+    stream(li, np.concatenate([speech[cut:], silence(1.5)]))
+    assert len(got) == 1 and not _has_voice_start(got[0][0], speech, lead)
+
+
+def test_held_tail_alone_never_becomes_an_utterance():
+    """What was heard while he spoke (his own voice, say) is only used if the user is talking
+    when listening resumes."""
+    li, got, _ = collect()
+    li.set_enabled(False, hold=True)
+    stream(li, clip("move_and_lift.wav"))
+    li.set_enabled(True)
+    stream(li, silence(2))
+    assert got == []
+    from src.audio.listener import PREROLL_FRAMES
+    assert li._preroll.maxlen == PREROLL_FRAMES        # back to the normal pre-roll
+
+
+def test_muting_while_he_speaks_drops_the_tail():
+    li, got, _ = collect()
+    li.set_enabled(False, hold=True)
+    stream(li, clip("move_and_lift.wav"))
+    li.set_enabled(False, hold=False)                  # muted mid-line
+    assert len(li._tail) == 0
+    stream(li, clip("move_and_lift.wav"))
+    assert len(li._tail) == 0

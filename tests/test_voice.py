@@ -163,3 +163,15 @@ def test_omni_wav_parsing(monkeypatch):
     monkeypatch.setattr(voice_mod.urllib.request, "urlopen", lambda req, timeout: Resp())
     rate, pcm = Voice(SimLike(), browser()[1])._omni("x")
     assert rate == 24000 and len(pcm) == 2400 and pcm[0] == pytest.approx(1000 / 32768)
+
+
+def test_clip_padding_is_trimmed():
+    """lfm3-omni pads each clip with silence; the mic stays shut until playback ends."""
+    from src.audio.voice import trim_silence
+    rate = 24000
+    tone = (0.3 * np.sin(np.arange(rate // 2) / 5)).astype(np.float32)
+    padded = np.concatenate([np.zeros(rate // 4, np.float32), tone, np.zeros(rate // 4, np.float32)])
+    out = trim_silence(padded, rate)
+    keep = int(voice_mod.KEEP_SILENCE_S * rate)
+    assert abs(len(out) - (len(tone) + 2 * keep)) <= 2
+    assert len(trim_silence(np.zeros(100, np.float32), rate)) == 100     # all silence: left alone

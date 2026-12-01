@@ -1,7 +1,7 @@
 """Speech eval: does Vector hear the right thing, and only when he's addressed?
 
-    .venv/bin/python -m evals.speech                  # all voices × conditions
-    .venv/bin/python -m evals.speech --voices 2       # quicker
+    docker compose run --rm vector python -m evals.speech               # all voices × conditions
+    docker compose run --rm vector python -m evals.speech --voices 2    # quicker
 
 A corpus of things you'd say to (and near) a desk robot is spoken by lfm3-omni's four English
 voices (cached in evals/.cache), then put through the real pipeline: noise and level changes →
@@ -19,6 +19,7 @@ Reported per condition:
 from __future__ import annotations
 
 import argparse
+import os
 import hashlib
 import json
 import re
@@ -35,6 +36,7 @@ from src.audio.listener import Listener
 from src.audio.wake import WakeMatcher
 
 CACHE = Path(__file__).parent / ".cache"
+OLLAMA = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
 OUT = Path(__file__).parent / "results"
 VOICES = ["male-american-english", "female-american-english", "male-british-english", "female-british-english"]
 
@@ -71,7 +73,7 @@ def tts(text: str, voice: str) -> np.ndarray:
     if not path.exists():
         CACHE.mkdir(parents=True, exist_ok=True)
         body = json.dumps({"model": "lfm3-omni", "input": text, "voice": voice, "response_format": "wav"}).encode()
-        req = urllib.request.Request("http://127.0.0.1:11434/v1/audio/speech", body, {"Content-Type": "application/json"})
+        req = urllib.request.Request(f"{OLLAMA}/v1/audio/speech", body, {"Content-Type": "application/json"})
         raw = urllib.request.urlopen(req, timeout=60).read()
         rate = int.from_bytes(raw[24:28], "little") or 24000
         pcm = np.frombuffer(raw[44: 44 + (len(raw) - 44) // 2 * 2], dtype=np.int16).astype(np.float32) / 32768

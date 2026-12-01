@@ -43,6 +43,22 @@ class Spoken:
     error: str | None = None
 
 
+#: Silence kept at each end of a clip. lfm3-omni pads clips with 0.15-0.3 s each side; the mic
+#: stays closed until playback ends, so trailing padding was time a quick reply got clipped in.
+KEEP_SILENCE_S = 0.08
+
+
+def trim_silence(pcm: np.ndarray, rate: int, keep_s: float = KEEP_SILENCE_S) -> np.ndarray:
+    """Cut leading and trailing near-silence (under 2% of the peak), keeping `keep_s` each side."""
+    if not len(pcm):
+        return pcm
+    loud = np.nonzero(np.abs(pcm) > 0.02 * float(np.abs(pcm).max()))[0]
+    if not len(loud):
+        return pcm
+    keep = int(keep_s * rate)
+    return pcm[max(0, loud[0] - keep): loud[-1] + 1 + keep]
+
+
 class BrowserSink:
     """Streams int16 chunks to the browser via `send(kind, payload)` and waits out playback."""
 
@@ -163,4 +179,4 @@ class Voice:
         # Streamed WAV: the header's length fields are placeholders, so trust the bytes instead.
         rate = int.from_bytes(raw[24:28], "little") or 24000
         pcm = np.frombuffer(raw[44 : 44 + (len(raw) - 44) // 2 * 2], dtype=np.int16).astype(np.float32) / 32768
-        return rate, pcm
+        return rate, trim_silence(pcm, rate)
